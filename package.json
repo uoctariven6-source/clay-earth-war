@@ -1,7 +1,7 @@
 {
   "name": "clay-earth-war",
-  "version": "2.5.0",
-  "description": "EARTH DOMINION v2.5.0 — 지도에서 구역 탭 이동(경로 미리보기·출발 확인)·[군사] 탭 검색/빠른 칩/전체 선택·인간 탭 이동 버튼 + 클레이 3D 월드 + Express/Neon/WebSocket 서버",
+  "version": "2.5.1",
+  "description": "EARTH DOMINION v2.5.1 — 지도에서 구역 탭 이동(경로 미리보기·출발 확인)·[군사] 탭 검색/빠른 칩/전체 선택·인간 탭 이동 버튼 + 클레이 3D 월드 + Express/Neon/WebSocket 서버",
   "type": "module",
   "main": "server.js",
   "scripts": {

@@ -230,11 +230,11 @@ const stateOf = async (token) => (await j('/api/ed/state?token=' + token)).body;
 
 await t('GET /api/health -> v2.4.1, db.connected', async () => {
   const { status, body } = await j('/api/health');
-  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.5.0'); assert.equal(body.db.connected, true);
+  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.5.1'); assert.equal(body.db.connected, true);
 });
 await t('GET /api/ed/meta: 장비 28 · 건물 19 · 연구 12 · 자원 9 · 동일 넓이 구역 정보(200개, 균일 면적)', async () => {
   const { body } = await j('/api/ed/meta');
-  assert.equal(body.version, '2.5.0');
+  assert.equal(body.version, '2.5.1');
   assert.equal(body.equipment.length, 28); assert.equal(body.buildings.length, 19); assert.equal(body.research.length, 12); assert.equal(body.resources.length, 9);
   assert.ok(body.nodeYield && body.nodeYield.wood === 8);
   assert.equal(body.zoneInfo.equalArea, true); assert.equal(body.zoneInfo.count, 200); assert.ok(body.zoneInfo.ratio <= 1.03);
@@ -546,7 +546,8 @@ await t('인접 구역 육로 점령(neighbors) → 도착 후 내 구역 · 내
 await t('섬/비인접 구역은 항구·수송선 없이 점령 불가', async () => {
   const st = await stateOf(A.token);
   const homeT = st.territories.find((t) => t.code === HOME);
-  const far = st.territories.find((t) => t.code !== HOME && !homeT.neighbors.includes(t.code) && (t.biome === 'island' || t.continent !== homeT.continent) && t.code !== 'Z002');
+  const homeB = (await stateOf(B.token)).territories.find((t) => t.mine).code;
+  const far = st.territories.find((t) => t.code !== HOME && t.code !== homeB && !homeT.neighbors.includes(t.code) && (t.biome === 'island' || t.continent !== homeT.continent) && t.code !== 'Z002');
   assert.ok(far, 'far territory');
   const u = st.myUnits.find((x) => x.kind === 'stickman' && x.tcode === HOME);
   if (!u) return;
@@ -585,7 +586,7 @@ await t('정적 자산 제공 (동일 넓이 구역 데이터 포함, 실제 국
 await t('v2.5.0 클라이언트 UI: 지도 구역 탭 이동(배너·확인 바) · 인간 탭 이동 버튼 · 군사 탭 검색/전체 선택/지도에서 고르기', async () => {
   const html = await (await fetch(BASE + '/')).text();
   assert.ok(html.includes('movePickBanner') && html.includes('movePickBar') && html.includes('btnMoveZone') && html.includes('movePickGo'));
-  assert.ok(html.includes('v2.5.0'));
+  assert.ok(html.includes('v2.5.1'));
   const appjs = await (await fetch(BASE + '/js/app.js')).text();
   for (const needle of ['startMovePick', 'movePickMode', '다른 구역으로 이동', '지도에서 고르기', '전체 선택', '선택 해제', '이동 출발', '점령 출발', '공격 출발', '구역 번호·이름·바이옴·자원 검색', 'data-act="unit-move"', 'mil-select-all', 'mil-select-none', 'mil-pick-map', 'mil-quick']) {
     assert.ok(appjs.includes(needle), 'app.js missing: ' + needle);

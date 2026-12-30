@@ -1,4 +1,4 @@
-// EARTH DOMINION v2.5.0 — 클라이언트 오케스트레이터
+// EARTH DOMINION v2.5.1 — 클라이언트 오케스트레이터
 // 4단계 독립 고화질 씬(지구본 → 1차 → 2차 지역 월드 → 3차 미니어처 월드) + 더블 탭 쑥 들어가기 + 축소하기
 // + 초기화된 월드(실제 플레이어만) + 왕복 채집(이동→채집→운반→납품) + 느린 건설/제작 대기열
 import * as THREE from 'three';
@@ -594,7 +594,7 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.5.0 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.5.1 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
@@ -1515,7 +1515,7 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.5.0 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.5.1 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
     '한 손가락(좌클릭) 드론 이동 · 두 손가락(우클릭/Shift) 회전 · 핀치/휠 확대 · 연속 두 번 터치 → 2차',
@@ -2867,7 +2867,7 @@ function computeMovingUnits() {
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.5.0',
+    version: '2.5.1',
     // v2.3.0 — E2E/자동화용 경량 상태(전체 상태 직렬화 없이 리센터링·오버레이만 확인)
     brief: () => ({
       stage, busy, world: activeKind, ctxLost: window.__ctxLost || 0, ctxRecovered: window.__ctxRecovered || 0,
@@ -2931,7 +2931,7 @@ function makeTestApi() {
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.5.0', stage, world: activeKind, busy, joined, quality,
+        version: '2.5.1', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {

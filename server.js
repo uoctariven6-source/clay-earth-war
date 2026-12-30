@@ -1,4 +1,4 @@
-// EARTH DOMINION — 서버 (Express + Neon Postgres + WebSocket) v2.5.0
+// EARTH DOMINION — 서버 (Express + Neon Postgres + WebSocket) v2.5.1
 // 1차: 클레이 3D 지구본 + 역지오코딩 + 전쟁 게임 기초(게임·영토·플레이어·액션)
 // 2차: 단계별 재구성 씬 + 정식 게임 루프(입장·자원·건물·제작·연구·군대·전투·영토·멀티플레이)
 import path from 'node:path';
@@ -13,7 +13,7 @@ import { createGame } from './lib/game.js';
 import { META } from './lib/gamedata.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = '2.5.0';
+export const VERSION = '2.5.1';
 export const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
@@ -264,6 +264,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '1h',
   setHeaders(res, filePath) {
     if (filePath.includes(`${path.sep}assets${path.sep}`)) res.setHeader('Cache-Control', 'public, max-age=86400');
+    else if (/\.(html|js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
   }
 }));
 
