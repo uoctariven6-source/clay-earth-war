@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#02030a" />
+  <title>EARTH DOMINION — 전쟁 게임 세계 지도</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <script type="importmap">
+    { "imports": { "three": "/js/vendor/three.module.min.js" } }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <canvas id="globe" aria-label="클레이 3D 지구본"></canvas>
+
+    <header class="hud-top">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.4">
+            <circle cx="12" cy="12" r="9.2"></circle>
+            <path d="M2.9 12h18.2M12 2.8c3.2 3.1 3.2 15.3 0 18.4M12 2.8c-3.2 3.1-3.2 15.3 0 18.4"></path>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1>EARTH DOMINION</h1>
+          <p>전쟁 게임 · 클레이 세계 지도 1차</p>
+        </div>
+      </div>
+      <div class="hud-status" id="status" data-testid="status">초기화 중…</div>
+    </header>
+
+    <aside class="info-card" id="infoCard" data-testid="info-card" hidden>
+      <button class="info-close" id="infoClose" aria-label="닫기" data-testid="info-close">×</button>
+      <p class="info-kicker" id="infoKicker">선택한 지점</p>
+      <h2 class="info-title" id="infoTitle" data-testid="info-region">—</h2>
+      <dl class="info-rows">
+        <div><dt>위도 · 경도</dt><dd id="infoLatLng" data-testid="info-latlng">—</dd></div>
+        <div><dt>대륙</dt><dd id="infoContinent" data-testid="info-continent">—</dd></div>
+        <div><dt>지역</dt><dd id="infoSubregion">—</dd></div>
+        <div><dt>국가</dt><dd id="infoCountry">—</dd></div>
+      </dl>
+      <div class="info-actions" id="infoActions" hidden>
+        <button id="btnApproach" data-testid="btn-approach" type="button">3차 근접 확대</button>
+      </div>
+      <p class="info-foot" id="infoFoot">이 지점은 전쟁 게임의 영토 후보로 기록됩니다.</p>
+    </aside>
+
+    <footer class="hud-bottom">
+      <p class="hint" id="hint">드래그 회전 · 휠/핀치 확대 · 탭으로 선택</p>
+      <div class="steps" id="steps" role="group" aria-label="줌 단계">
+        <button type="button" data-step="0" data-testid="step-0" class="active" aria-pressed="true">전체</button>
+        <button type="button" data-step="1" data-testid="step-1" aria-pressed="false">1차</button>
+        <button type="button" data-step="2" data-testid="step-2" aria-pressed="false">2차</button>
+        <button type="button" data-step="3" data-testid="step-3" aria-pressed="false">3차</button>
+      </div>
+      <div class="controls">
+        <button id="btnReset" data-testid="btn-reset" type="button">시점 초기화</button>
+        <button id="btnRotate" data-testid="btn-rotate" type="button" aria-pressed="true">
+          자동 회전 <span class="indicator" aria-hidden="true"></span>
+        </button>
+      </div>
+    </footer>
+
+    <div class="loader" id="loader" data-testid="loader">
+      <div class="loader-box">
+        <p class="loader-title">점토 지구본을 빚는 중…</p>
+        <div class="bar"><i id="loaderBar"></i></div>
+        <p class="loader-sub" id="loaderSub">0%</p>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

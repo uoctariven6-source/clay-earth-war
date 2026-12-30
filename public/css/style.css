@@ -1,0 +1,312 @@
+:root {
+  --ink: #eef3fb;
+  --ink-dim: rgba(232, 240, 252, 0.62);
+  --line: rgba(255, 255, 255, 0.16);
+  --line-strong: rgba(255, 255, 255, 0.34);
+  --panel: rgba(7, 11, 20, 0.62);
+  --panel-solid: #080d17;
+  --accent: #8fc0ff;
+  --accent-ink: #0a1c36;
+  --radius: 2px;
+  --font: "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: #02030a;
+  color: var(--ink);
+  font-family: var(--font);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app { position: fixed; inset: 0; }
+
+#globe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+#globe:active { cursor: grabbing; }
+
+/* ---------- 상단 ---------- */
+.hud-top {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 22px 26px;
+  padding-top: max(22px, env(safe-area-inset-top));
+  pointer-events: none;
+}
+
+.brand { display: flex; gap: 12px; align-items: center; }
+.brand-mark {
+  display: grid; place-items: center;
+  width: 38px; height: 38px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--ink);
+  background: rgba(8, 13, 24, 0.5);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.brand-text h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  line-height: 1.1;
+}
+.brand-text p {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  letter-spacing: 0.14em;
+  color: var(--ink-dim);
+}
+
+.hud-status {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  color: var(--ink-dim);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 7px 11px;
+  background: var(--panel);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  white-space: nowrap;
+}
+
+/* ---------- 정보 카드 ---------- */
+.info-card {
+  position: absolute;
+  top: 88px;
+  right: 26px;
+  width: 272px;
+  padding: 18px 18px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  animation: cardIn 0.18s ease-out;
+}
+@keyframes cardIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.info-close {
+  position: absolute;
+  top: 8px; right: 8px;
+  width: 26px; height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-dim);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.info-close:hover { color: var(--ink); border-color: var(--line); }
+
+.info-kicker {
+  margin: 0 0 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.22em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+.info-title {
+  margin: 0 0 12px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  word-break: keep-all;
+}
+.info-rows { margin: 0; padding: 0; display: grid; gap: 0; }
+.info-rows > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.info-rows dt { color: var(--ink-dim); letter-spacing: 0.04em; flex: none; }
+.info-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.info-foot {
+  margin: 10px 0 0;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ink-dim);
+}
+
+/* ---------- 하단 ---------- */
+.hud-bottom {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 26px;
+  padding-bottom: max(20px, env(safe-area-inset-bottom));
+  pointer-events: none;
+}
+.hud-bottom .controls { justify-self: end; }
+.hud-bottom .steps { justify-self: center; }
+.hint {
+  margin: 0;
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  color: var(--ink-dim);
+}
+.controls { display: flex; gap: 8px; pointer-events: auto; }
+.controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  font-family: var(--font);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.controls button:hover { border-color: var(--line-strong); background: rgba(16, 24, 40, 0.72); }
+.controls button:active { background: rgba(24, 36, 58, 0.85); }
+.controls button:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.controls button[aria-pressed="true"] { border-color: rgba(143, 192, 255, 0.55); color: #ffffff; }
+.indicator {
+  width: 7px; height: 7px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  border-radius: 50%;
+  transition: background 0.15s, box-shadow 0.15s;
+}
+.controls button[aria-pressed="true"] .indicator {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* ---------- 줌 단계 세그먼트 ---------- */
+.steps {
+  display: inline-flex;
+  pointer-events: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  overflow: hidden;
+}
+.steps button {
+  height: 36px;
+  padding: 0 16px;
+  font-family: var(--font);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: var(--ink-dim);
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--line);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+  white-space: nowrap;
+}
+.steps button:first-child { border-left: 0; }
+.steps button:hover { color: var(--ink); background: rgba(20, 30, 48, 0.55); }
+.steps button:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.steps button.active {
+  color: #ffffff;
+  background: rgba(143, 192, 255, 0.18);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.info-actions { margin-top: 10px; }
+.info-actions button {
+  width: 100%;
+  height: 34px;
+  font-family: var(--font);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.info-actions button:hover { background: #a8cfff; }
+
+/* ---------- 로더 ---------- */
+.loader {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #02030a;
+  z-index: 10;
+  transition: opacity 0.5s ease;
+}
+.loader.hide { opacity: 0; pointer-events: none; }
+.loader-box { width: min(280px, 74vw); text-align: center; }
+.loader-title { margin: 0 0 14px; font-size: 12.5px; letter-spacing: 0.2em; color: var(--ink); }
+.bar { height: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0%; background: var(--accent); transition: width 0.2s ease; }
+.loader-sub { margin: 10px 0 0; font-size: 11px; letter-spacing: 0.12em; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.loader.error .loader-title { color: #ffb4a8; }
+
+/* ---------- 모바일 ---------- */
+@media (max-width: 720px) {
+  .hud-top { padding: 14px 14px; }
+  .brand-mark { width: 34px; height: 34px; }
+  .brand-text h1 { font-size: 13px; letter-spacing: 0.26em; }
+  .brand-text p { font-size: 10.5px; }
+  .hud-status { font-size: 10px; padding: 6px 8px; }
+  .hud-bottom {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 12px 14px;
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
+  }
+  .hint { text-align: center; font-size: 10px; order: 3; }
+  .steps { order: 1; width: 100%; }
+  .steps button { flex: 1; height: 40px; padding: 0 4px; font-size: 12.5px; }
+  .controls { order: 2; justify-content: center; }
+  .controls button { flex: 1; justify-content: center; height: 38px; }
+  .info-card {
+    top: auto;
+    left: 14px; right: 14px;
+    bottom: 142px;
+    width: auto;
+    padding: 14px 14px 10px;
+  }
+  .info-title { font-size: 16px; margin-bottom: 8px; }
+  .info-rows > div { padding: 5px 0; font-size: 12px; }
+}

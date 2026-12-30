@@ -1,0 +1,25 @@
+{
+  "name": "clay-earth-war",
+  "version": "1.0.0",
+  "description": "Clay Earth War — 점토 질감 3D 클레이 지구본 (Three.js 로컬 번들) + Express/Neon 전쟁 게임 기초 서버",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/unit.mjs",
+    "e2e": "node test/e2e.mjs",
+    "bake": "python3 tools/bake_textures.py"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "pg": "^8.13.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@neondatabase/serverless": "^1.2.2"
+  },
+  "license": "MIT"
+}
