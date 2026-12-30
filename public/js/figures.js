@@ -1,4 +1,4 @@
-// EARTH DOMINION — 클레이 미니어처 (졸라맨 · 나무 · 비행기) 생성기
+// EARTH DOMINION — 클레이 미니어처 (인간 · 나무 · 비행기) 생성기
 import * as THREE from 'three';
 
 // 플레이어 색상 팔레트 (기본 플레이어 = 빨강)
@@ -138,7 +138,7 @@ function clayMaterial(colorHex, clayNormal, normalStrength = 0.5, roughness = 0.
   });
 }
 
-// ---------------- 클레이 졸라맨 ----------------
+// ---------------- 클레이 인간 ----------------
 // 단위 키 1.0 (발바닥 y=0, 정면 +Z). usrScale = H / 1.016
 export function createStickman({ colorHex, clayNormal, unitHeight }) {
   const mat = clayMaterial(colorHex, clayNormal, 0.42, 0.84);
@@ -197,7 +197,7 @@ export function createStickman({ colorHex, clayNormal, unitHeight }) {
   return { root, body, head, torso, armL, armR, legL, legR, mat, colorHex };
 }
 
-// 졸라맨 포즈 애니메이션 (walk: 0..1, phase: 걷기 위상, t: 초, swim: 0..1 수영, work: 0..1 도끼질·곡괭이질·망치질)
+// 인간 포즈 애니메이션 (walk: 0..1, phase: 걷기 위상, t: 초, swim: 0..1 수영, work: 0..1 도끼질·곡괭이질·망치질)
 export function poseStickman(m, { walk = 0, phase = 0, t = 0, seed = 0, swim = 0, work = 0 }) {
   const s = Math.sin(phase), c = Math.sin(phase + Math.PI);
   const breathe = Math.sin(t * 2.0 + seed * 6.2831);

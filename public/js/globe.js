@@ -110,7 +110,7 @@ function makeAtmosphere() {
 }
 
 // ---------------------------------------------------------------------------
-// 지구본 미니어처 졸라맨 (실제 접속한 플레이어만 — 가짜 타인·비행기 없음)
+// 지구본 미니어처 인간 (실제 접속한 플레이어만 — 가짜 타인·비행기 없음)
 // ---------------------------------------------------------------------------
 class StickmanEntity {
   constructor(spec, { clayNormal, meshRadius, scene, colorHex, group }) {
@@ -118,7 +118,7 @@ class StickmanEntity {
     this.id = spec.id;
     this.color = PLAYER_COLORS[0];
     this.hex = colorHex || '#dc1f1a';
-    this.name = spec.name || '졸라맨';
+    this.name = spec.name || '인간';
     this.city = spec.city || '';
     this.isPlayer = !!spec.isPlayer;
     this.meshRadius = meshRadius;
@@ -289,7 +289,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
   const fillOff = new THREE.Vector3(0.85, -0.35, 0.45).normalize().multiplyScalar(9);
   const rimOff = new THREE.Vector3(0.35, 0.55, -0.9).normalize().multiplyScalar(9);
 
-  // --- 실존 플레이어 미니어처 (초기에는 0명 — 입장 시 내 졸라맨 1명만 등장) ---
+  // --- 실존 플레이어 미니어처 (초기에는 0명 — 입장 시 내 인간 1명만 등장) ---
   const clayNormal = makeClayNormalTexture(256);
   const menGroup = new THREE.Group(); scene.add(menGroup);
   const men = [];
@@ -555,42 +555,126 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
   let selectedMan = null;
   let autoRotateOn = true;
 
-  // --- 소유권 오버레이 그리기 ---
-  function drawOwnership(circles) {
-    // circles: [{rings:[[lng,lat,...]...], colorHex|null, bbox:[minLng,minLat,maxLng,maxLat]}]
+  // --- 소유권/국경 오버레이 그리기 (v2.2.0) ---
+  // 빈 구역은 아주 은은한 구역 격자로만, 점령 구역은 플레이어 색으로 채우고
+  // "같은 플레이어가 소유한 인접 구역 사이 내부 선은 합쳐" 영향력 외곽선만 선명한 국경선으로 그린다.
+  function drawOwnership(zones, ownerAt) {
     owCtx.clearRect(0, 0, OW, OH);
     const P = (lng, lat) => [((lng + 180) / 360) * OW, ((90 - lat) / 180) * OH];
-    // 1) 영토 경계선(희미하게)
-    owCtx.lineWidth = Math.max(1, OW / 1400);
-    for (const c of circles) {
-      if (c.bbox && c.bbox[2] - c.bbox[0] > 150) continue;
-      owCtx.strokeStyle = 'rgba(255,255,255,0.16)';
-      for (const ring of c.rings) {
-        owCtx.beginPath();
+    const trace = (ring) => {
+      owCtx.beginPath();
+      for (let i = 0; i + 1 < ring.length; i += 2) {
+        const [x, y] = P(ring[i], ring[i + 1]);
+        if (i === 0) owCtx.moveTo(x, y); else owCtx.lineTo(x, y);
+      }
+      owCtx.closePath();
+    };
+    // 1) 전체 구역 은은한 격자(빈 구역/경계 안내)
+    owCtx.lineWidth = Math.max(1, OW / 2400);
+    owCtx.strokeStyle = 'rgba(255,255,255,0.09)';
+    for (const z of zones) for (const ring of z.rings) { trace(ring); owCtx.stroke(); }
+    // 2) 점령 구역 색상 채우기
+    for (const z of zones) {
+      if (!z.owner || !z.owner.colorHex) continue;
+      owCtx.fillStyle = z.owner.colorHex;
+      owCtx.globalAlpha = 0.58;
+      owCtx.beginPath();
+      for (const ring of z.rings) {
         for (let i = 0; i + 1 < ring.length; i += 2) {
           const [x, y] = P(ring[i], ring[i + 1]);
           if (i === 0) owCtx.moveTo(x, y); else owCtx.lineTo(x, y);
         }
-        owCtx.closePath(); owCtx.stroke();
+        owCtx.closePath();
       }
-    }
-    // 2) 점령된 영토 색상
-    for (const c of circles) {
-      if (!c.colorHex) continue;
-      if (c.bbox && c.bbox[2] - c.bbox[0] > 150) continue;
-      owCtx.fillStyle = c.colorHex;
-      owCtx.globalAlpha = 0.72;
-      for (const ring of c.rings) {
-        owCtx.beginPath();
-        for (let i = 0; i + 1 < ring.length; i += 2) {
-          const [x, y] = P(ring[i], ring[i + 1]);
-          if (i === 0) owCtx.moveTo(x, y); else owCtx.lineTo(x, y);
-        }
-        owCtx.closePath(); owCtx.fill('evenodd');
-      }
+      owCtx.fill('evenodd');
     }
     owCtx.globalAlpha = 1;
+    // 3) 영향력 외곽선(국경): 한쪽은 이 플레이어 소유, 다른 쪽은 다른 소유자/빈 구역/바다인 변만 선명하게
+    if (typeof ownerAt === 'function') {
+      owCtx.lineCap = 'round';
+      const delta = 0.16;
+      for (const z of zones) {
+        if (!z.owner || !z.owner.colorHex) continue;
+        const pid = z.owner.pid;
+        owCtx.strokeStyle = z.owner.colorHex;
+        owCtx.lineWidth = Math.max(2.2, OW / 1100);
+        owCtx.globalAlpha = 0.98;
+        owCtx.beginPath();
+        for (const ring of z.rings) {
+          const n = ring.length;
+          for (let i = 0; i + 3 < n; i += 2) {
+            const lng1 = ring[i], lat1 = ring[i + 1], lng2 = ring[i + 2], lat2 = ring[i + 3];
+            const dx = lng2 - lng1, dy = lat2 - lat1;
+            const len = Math.hypot(dx, dy) || 1e-6;
+            const nx = -dy / len, ny = dx / len;
+            const cos = Math.max(0.2, Math.cos(((lat1 + lat2) / 2) * Math.PI / 180));
+            const mlng = (lng1 + lng2) / 2, mlat = (lat1 + lat2) / 2;
+            const o1 = ownerAt(mlat + ny * delta, mlng + nx * delta / cos);
+            const o2 = ownerAt(mlat - ny * delta, mlng - nx * delta / cos);
+            const a = !!(o1 && o1.pid === pid), b = !!(o2 && o2.pid === pid);
+            if (a === b) continue; // 같은 소유자 내부 변(합침) 또는 무관
+            const [x1, y1] = P(lng1, lat1), [x2, y2] = P(lng2, lat2);
+            owCtx.moveTo(x1, y1); owCtx.lineTo(x2, y2);
+          }
+        }
+        owCtx.stroke();
+      }
+      owCtx.globalAlpha = 1;
+    }
     ownerTex.needsUpdate = true;
+  }
+
+  // v2.2.0 — 파견 부대 실시간 이동 표시 (지구 표면을 따라 걷는 미니어처 + 대권 경로 점선)
+  const movingGroup = new THREE.Group(); scene.add(movingGroup);
+  const movingMap = new Map(); // key -> { root, mesh, phase, seed, kind, hex, line? }
+  let movingLines = new Map(); // movementId -> line
+  function setMovingUnits(list) {
+    const seen = new Set();
+    for (const mu of list || []) {
+      seen.add(mu.key);
+      let m = movingMap.get(mu.key);
+      if (!m) {
+        const mesh = createStickman({ colorHex: mu.colorHex || '#dc1f1a', clayNormal, unitHeight: HERO_H * 3.2 });
+        movingGroup.add(mesh.root);
+        m = { root: mesh.root, mesh, phase: Math.random() * 6.28, seed: Math.random() };
+        movingMap.set(mu.key, m);
+      }
+      const dir = latLngToVec3(mu.lat, mu.lng, 1).normalize();
+      const r = meshRadius(mu.lat, mu.lng) + HERO_H * 1.4;
+      m.root.position.copy(dir).multiplyScalar(r);
+      const up = dir;
+      const east = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), up).normalize();
+      const right = new THREE.Vector3().crossVectors(up, east).normalize();
+      m.root.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, east));
+    }
+    for (const [key, m] of [...movingMap]) {
+      if (!seen.has(key)) { movingGroup.remove(m.root); m.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); movingMap.delete(key); }
+    }
+    // 대권 경로선(이동 단위)
+    const liveIds = new Set();
+    for (const mu of list || []) liveIds.add(mu.movementId);
+    for (const [mid, ln] of [...movingLines]) if (!liveIds.has(mid)) { movingGroup.remove(ln); ln.geometry.dispose(); movingLines.delete(mid); }
+    for (const mu of list || []) {
+      if (movingLines.has(mu.movementId)) continue;
+      const pts = [];
+      const N = 28;
+      const la1 = mu.fromLat * Math.PI / 180, lo1 = mu.fromLng * Math.PI / 180, la2 = mu.toLat * Math.PI / 180, lo2 = mu.toLng * Math.PI / 180;
+      const v1 = new THREE.Vector3(Math.cos(la1) * Math.cos(lo1), Math.sin(la1), Math.cos(la1) * Math.sin(lo1));
+      const v2 = new THREE.Vector3(Math.cos(la2) * Math.cos(lo2), Math.sin(la2), Math.cos(la2) * Math.sin(lo2));
+      const omega = Math.acos(Math.max(-1, Math.min(1, v1.dot(v2)))) || 1e-4;
+      for (let i = 0; i <= N; i++) {
+        const t = i / N;
+        const a = Math.sin((1 - t) * omega) / Math.sin(omega), b = Math.sin(t * omega) / Math.sin(omega);
+        const p = v1.clone().multiplyScalar(a).add(v2.clone().multiplyScalar(b)).normalize().multiplyScalar(1.028);
+        pts.push(p);
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(pts);
+      const mat = new THREE.LineDashedMaterial({ color: new THREE.Color(mu.colorHex || '#ffffff'), dashSize: 0.012, gapSize: 0.008, transparent: true, opacity: 0.86, depthWrite: false });
+      const line = new THREE.Line(geo, mat);
+      line.computeLineDistances();
+      movingGroup.add(line);
+      movingLines.set(mu.movementId, line);
+    }
   }
 
   function setFlags(flags) {
@@ -670,6 +754,10 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     atmo.material.uniforms.uSunDir.value.setFromMatrixPosition(keyLight.matrixWorld).normalize();
 
     for (const man of men) man.update(dt, time);
+    for (const m of movingMap.values()) {
+      m.phase += dt * 1.5;
+      poseStickman(m.mesh, { walk: 1, phase: m.phase, t: time, seed: m.seed });
+    }
     updateAirplanes(planes, dt, time);
     if (selectedMan) {
       const r = meshRadius(selectedMan.lat, selectedMan.lng) + 0.001;
@@ -694,7 +782,8 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
       autoRotate: controls.autoRotate, segments: [segX, segY],
       trees: trees.count, planes: planes.length, flags: flagGroup.children.length,
       men: men.map((m) => ({ id: m.id, name: m.name, color: m.color.ko, hex: m.hex, lat: m.lat, lng: m.lng, city: m.city, isPlayer: m.isPlayer })),
-      selectedMan: selectedMan ? selectedMan.id : null
+      selectedMan: selectedMan ? selectedMan.id : null,
+      movingUnits: movingMap.size
     };
   }
 
@@ -702,7 +791,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     kind: 'globe', quality: q, scene, camera, controls, globe, men, trees, marker, selRing, sampler,
     textures: { imgs, loaded },
     fitDistance, step1Distance, setView, cancelTween, update, pick, setMarker, selectMan, clearSelection,
-    drawOwnership, setFlags, screenOf, getState, resize,
+    drawOwnership, setFlags, setMovingUnits, screenOf, getState, resize,
     applyState(state) { setPlayers(state); setPlanes(state); },
     get planes() { return planes; },
     get zone() { return zone; },

@@ -13,7 +13,7 @@ import {
 import { createStickman, poseStickman, createTreeGeometries, createAirplane } from './figures.js';
 import { createBuildingMesh, createVehicle, attachGear, createResourceNode, createScaffold } from './models.js';
 
-export const REGION_H = 2.6;          // 2차 월드의 졸라맨 키 (월드 크기 120 기준)
+export const REGION_H = 2.6;          // 2차 월드의 인간 키 (월드 크기 120 기준)
 export const REGION_HALF_DEG = 4.2;   // 진입 지점 주변 반경(위도 도)
 const CURV = 0.0009;
 const RELIEF_MAX = 15;
@@ -126,15 +126,21 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
   }
   const rnd = mulberry32(seed + 77);
 
-  function addStickman({ colorHex, equip, x, z, name, unitId = null, pid = null, isOwn = false, role = 'idle', work = 0, heading }) {
+  function addStickman({ colorHex, equip, x, z, name, unitId = null, pid = null, isOwn = false, role = 'idle', work = 0, heading, prev = null, restore = false }) {
     const mesh = createStickman({ colorHex, clayNormal: textures.clayNormal, unitHeight: H });
     if (equip) attachGear(mesh, equip, textures.clayNormal);
-    const y = Math.max(field.heightAt(x, z), field.waterYAt(x, z));
-    mesh.root.position.set(x, y, z);
+    let ex = x, ez = z;
+    if (restore && prev && isOwn) { ex = prev.x; ez = prev.z; }
+    const y = Math.max(field.heightAt(ex, ez), field.waterYAt(ex, ez));
+    mesh.root.position.set(ex, y, ez);
     mesh.root.rotation.y = heading != null ? heading : rnd() * Math.PI * 2;
     menGroup.add(mesh.root);
-    const ent = { mesh, x, z, name, unitId, pid, isOwn, role, colorHex, equip: equip || {}, seed: rnd(), phase: rnd() * 6.28, work };
+    const ent = { mesh, x: ex, z: ez, serverLX: x, serverLZ: z, name, unitId, pid, isOwn, role, colorHex, equip: equip || {}, seed: rnd(), phase: rnd() * 6.28, work,
+      hasInput: restore && prev ? prev.hasInput : false, inputDx: restore && prev ? prev.inputDx : 0, inputDy: restore && prev ? prev.inputDy : 0,
+      target: restore && prev ? prev.target : null, walking: false, walkBlend: 0, heading: heading != null ? heading : 0, headingTarget: null,
+      localMoveAt: restore && prev ? prev.localMoveAt : 0, tlat: lat0, tlng: lng0 };
     men.push(ent);
+    if (!isOwn) { ent.x = x; ent.z = z; }
     return ent;
   }
 
@@ -217,11 +223,23 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
   marker.scale.setScalar(5.2);
   marker.visible = false;
   scene.add(marker);
+  // v2.2.0 — 2차 월드 개체 선택 링(다중 선택 풀) + 파견 부대 이동 그룹
+  const selRings = [];
+  for (let i = 0; i < 8; i++) {
+    const r = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.06, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+    r.rotation.x = -Math.PI / 2; r.visible = false; r.renderOrder = 3; scene.add(r); selRings.push(r);
+  }
+  const selRing = selRings[0];
+  const movingGroup = new THREE.Group(); scene.add(movingGroup);
+  let movingEnts = [];
+  let selectedUnitId = null;
+  const selectedUnits = new Set();
 
   // --- 카메라 리그 ---
   const rig = createOrbitRig(renderer.domElement, {
     minDist: 18, maxDist: 135, minEl: 12, maxEl: 80, azSens: 0.2, elSens: 0.14,
-    focusY: (x, z) => field.heightAt(x, z), panLimit: 40, autoSpeed: 2.2, lift: 2.2
+    focusY: (x, z) => field.heightAt(x, z), panLimit: 40, autoSpeed: 2.2, lift: 2.2,
+    panOneFinger: true
   });
   const DEFAULT_POSE = { focus: { x: 0, z: 0 }, dist: 78, az: 0, el: 31 };
   const INTRO_POSE = { focus: { x: 0, z: 0 }, dist: 150, az: 16, el: 64 };
@@ -268,13 +286,16 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     for (const { t, cx, cz } of inWin) {
       sigParts.push([t.code, t.owner.pid,
         t.buildings.map((b) => [b.id, b.type, b.status, Math.ceil(b.remain / 5)]).join(';'),
-        (t.units || []).map((u) => [u.id, u.kind, u.mine, u.colorHex, u.role, u.gather ? [u.gather.phase, u.gather.res, u.gather.trips].join(',') : ''].join(',')).join(';'),
+        (t.units || []).map((u) => [u.id, u.kind, u.mine, u.colorHex, u.role, Math.round((u.x || 0) * 8), Math.round((u.z || 0) * 8), u.gather ? [u.gather.phase, u.gather.res, u.gather.trips].join(',') : ''].join(',')).join(';'),
         (t.nodes || []).length].join('|'));
     }
     const sig = sigParts.join('||');
     if (sig === lastSig) return;
     lastSig = sig;
 
+    // v2.2.0 — 리빌드 중에도 내 인간의 로컬 이동 상태(조이스틱·위치)를 보존
+    const prevStates = new Map();
+    for (const m of men) if (m.unitId != null) prevStates.set(m.unitId, { x: m.x, z: m.z, hasInput: m.hasInput, inputDx: m.inputDx, inputDy: m.inputDy, target: m.target, localMoveAt: m.localMoveAt, tlat: m.tlat, tlng: m.tlng });
     // 기존 동적 엔티티 제거
     for (let i = men.length - 1; i >= 0; i--) {
       menGroup.remove(men[i].mesh.root);
@@ -343,7 +364,12 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
           if (u.gather && (u.gather.phase === 'gather' || u.gather.phase === 'return')) { ux = u.gather.x; uz = u.gather.z; work = u.gather.phase === 'gather' ? 1 : 0; }
           const [lx, lz] = localOfUnit(tlat, tlng, ux, uz);
           if (Math.abs(lx) > halfSize * 1.05 || Math.abs(lz) > halfSize * 1.05) continue;
-          addStickman({ colorHex: u.colorHex, equip: u.mine ? u.equip : (u.equip || null), x: lx, z: lz, name: u.name, unitId: u.id, pid: u.pid, isOwn: u.mine, role: u.role, work, heading: u.heading });
+          const pv = prevStates.get(u.id);
+          const restore = !!(pv && u.mine && pv.tlat === tlat && pv.tlng === tlng);
+          const ent = addStickman({ colorHex: u.colorHex, equip: u.mine ? u.equip : (u.equip || null), x: lx, z: lz, name: u.name, unitId: u.id, pid: u.pid, isOwn: u.mine, role: u.role, work, heading: u.heading, prev: pv, restore });
+          ent.tlat = tlat; ent.tlng = tlng;
+          if (u.mine && restore && performance.now() - (pv.localMoveAt || 0) < 2500) { /* 최근 로컬 이동 우선 */ }
+          else if (u.mine && !restore) { ent.x = lx; ent.z = lz; }
         } else if (AIR_KINDS.has(u.kind)) {
           // 실제로 제작된 항공기만 영토 위를 선회
           if (planes.length >= 4) continue;
@@ -394,6 +420,25 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
   }
 
   // --- 피킹 ---
+  // v2.2.0 — 2차 월드에서도 개별 인간 탭 선택
+  function pickMan(clientX, clientY) {
+    let best = null, bestD = 1e9;
+    const rect = rectProbe();
+    for (const m of men) {
+      if (m.unitId == null || !m.isOwn) continue;
+      const base = m.mesh.root.position.clone();
+      const top = base.clone(); top.y += H * 1.15;
+      const pb = base.clone().project(camera), pt = top.clone().project(camera);
+      if (pb.z > 1 || pt.z > 1) continue;
+      const sx = rect.left + (pb.x * 0.5 + 0.5) * rect.width, syB = rect.top + (-pb.y * 0.5 + 0.5) * rect.height, syT = rect.top + (-pt.y * 0.5 + 0.5) * rect.height;
+      const hPx = Math.hypot(sx - sx, syT - syB);
+      const cx = sx, cy = (syB + syT) / 2;
+      const rx = Math.max(16, hPx * 0.55 + 10), ry = Math.max(18, hPx * 0.75 + 8);
+      const d = Math.hypot((clientX - cx) / rx, (clientY - cy) / ry);
+      if (d <= 1 && d < bestD) { best = m; bestD = d; }
+    }
+    return best;
+  }
   function pick(clientX, clientY) {
     const rect = renderer.domElement.getBoundingClientRect();
     const hit = pickTerrain(field, camera, clientX, clientY, rect);
@@ -440,10 +485,166 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     rig.update(dt);
     rig.apply(camera);
     if (water) water.userData.setTime(time);
-    for (const m of men) poseStickman(m.mesh, { walk: 0, phase: m.phase + time * 0.8, t: time, seed: m.seed, work: m.work });
+    const RSPEED = 4.2;
+    for (const m of men) {
+      let moving = false;
+      if (m.isOwn) {
+        let dirX = 0, dirZ = 0;
+        if (m.hasInput && (Math.abs(m.inputDx) > 0.02 || Math.abs(m.inputDy) > 0.02)) {
+          const azr = rig.az * Math.PI / 180;
+          const rightX = Math.cos(azr), rightZ = -Math.sin(azr);
+          const fwdX = -Math.sin(azr), fwdZ = -Math.cos(azr);
+          dirX = rightX * m.inputDx + fwdX * (-m.inputDy);
+          dirZ = rightZ * m.inputDx + fwdZ * (-m.inputDy);
+        } else if (m.target) {
+          const dx = m.target.x - m.x, dz = m.target.z - m.z, d = Math.hypot(dx, dz);
+          if (d < 0.2) m.target = null; else { dirX = dx / d; dirZ = dz / d; }
+        }
+        const dl = Math.hypot(dirX, dirZ);
+        if (dl > 0.01) {
+          dirX /= dl; dirZ /= dl; moving = true;
+          if (m.hasInput || m.target) m.localMoveAt = performance.now();
+          const lim2 = halfSize * 0.96;
+          m.x = Math.max(-lim2, Math.min(lim2, m.x + dirX * RSPEED * dt));
+          m.z = Math.max(-lim2, Math.min(lim2, m.z + dirZ * RSPEED * dt));
+          m.headingTarget = Math.atan2(dirX, dirZ);
+          m.work = 0;
+        }
+        // 서버 좌표는 최근 로컬 이동이 없을 때만 반영 (오래된 상태로 튕김 방지)
+        if (!moving && performance.now() - (m.localMoveAt || 0) > 3000 && !m.hasInput && !m.target) {
+          const ddx = m.serverLX - m.x, ddz = m.serverLZ - m.z;
+          if (Math.hypot(ddx, ddz) > 0.5 && Math.hypot(ddx, ddz) < 20) { m.x += ddx * Math.min(1, dt * 3); m.z += ddz * Math.min(1, dt * 3); }
+        }
+      }
+      m.walking = moving;
+      m.walkBlend += ((moving ? 1 : 0) - m.walkBlend) * Math.min(1, dt * 9);
+      if (moving) m.phase += dt * 10.0;
+      else m.phase += dt * 1.3;
+      if (m.headingTarget != null && moving) {
+        let d = m.headingTarget - m.heading;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        m.heading += d * Math.min(1, dt * 11);
+      }
+      const y = Math.max(field.heightAt(m.x, m.z), field.waterYAt(m.x, m.z));
+      m.mesh.root.position.set(m.x, y, m.z);
+      m.mesh.root.rotation.y = m.heading;
+      poseStickman(m.mesh, { walk: m.walkBlend, phase: m.phase, t: time, seed: m.seed, work: m.work * (1 - m.walkBlend) });
+    }
+    // 선택 링
+    const selEnts = men.filter((m) => m.isOwn && m.unitId != null && selectedUnits.has(m.unitId));
+    for (let i = 0; i < selRings.length; i++) {
+      const r = selRings[i], e = selEnts[i];
+      if (e) { r.visible = true; r.position.set(e.x, Math.max(field.heightAt(e.x, e.z), field.waterYAt(e.x, e.z)) + 0.12, e.z); r.scale.setScalar(1 + Math.sin(time * 4) * 0.05); }
+      else r.visible = false;
+    }
+    // 파견 부대 이동 모션
+    for (const mu of movingEnts) {
+      if (!mu.visible) continue;
+      mu.phase += dt * (mu.route === 'land' ? 10.5 : 4.5);
+      if (mu.mesh) poseStickman(mu.mesh, { walk: 1, phase: mu.phase, t: time, seed: mu.seed });
+      if (mu.prop) mu.prop.rotation.z += dt * 34;
+    }
     updatePlanes(dt, time);
     clouds.update(dt, time);
     for (const sp of spinners) sp.obj.rotation[sp.axis] += dt * sp.speed;
+  }
+
+  // --- v2.2.0: 2차 월드 개체 선택 · 조이스틱 이동 ---
+  function selectMan(unitId) {
+    selectedUnits.clear();
+    selectedUnitId = unitId != null ? unitId : null;
+    const ent = men.find((m) => m.unitId === selectedUnitId && m.isOwn);
+    if (!ent) { selectedUnitId = null; for (const r of selRings) r.visible = false; return null; }
+    selectedUnits.add(ent.unitId);
+    for (const m of men) if (m.isOwn && !selectedUnits.has(m.unitId)) { m.hasInput = false; m.inputDx = 0; m.inputDy = 0; }
+    return ent;
+  }
+  function setSelection(ids) {
+    selectedUnits.clear();
+    for (const id of ids) if (men.some((m) => m.unitId === id && m.isOwn)) selectedUnits.add(id);
+    selectedUnitId = [...selectedUnits][0] ?? null;
+    for (const m of men) if (m.isOwn && !selectedUnits.has(m.unitId)) { m.hasInput = false; m.inputDx = 0; m.inputDy = 0; }
+    return [...selectedUnits];
+  }
+  function selectInRect(x0, y0, x1, y1) {
+    const rect = rectProbe();
+    const ids = [];
+    for (const m of men) {
+      if (!m.isOwn || m.unitId == null) continue;
+      const feet = m.mesh.root.position.clone();
+      const p = feet.clone().project(camera);
+      if (p.z > 1) continue;
+      const sx = rect.left + (p.x * 0.5 + 0.5) * rect.width, sy = rect.top + (-p.y * 0.5 + 0.5) * rect.height;
+      if (sx >= x0 - 8 && sx <= x1 + 8 && sy >= y0 - 26 && sy <= y1 + 14) ids.push(m.unitId);
+    }
+    return setSelection(ids);
+  }
+  function getSelectedUnits() { return [...selectedUnits]; }
+  function ownSelectedEnt() { return men.find((m) => m.isOwn && m.unitId === selectedUnitId) || null; }
+  function setInput(dx, dy) {
+    const ents = men.filter((m) => m.isOwn && m.unitId != null && selectedUnits.has(m.unitId));
+    if (!ents.length) return false;
+    const mag = Math.hypot(dx, dy);
+    if (mag > 1) { dx /= mag; dy /= mag; }
+    for (const m of ents) { m.hasInput = mag > 0.05; m.inputDx = dx; m.inputDy = dy; if (m.hasInput) { m.target = null; m.localMoveAt = performance.now(); } }
+    return true;
+  }
+  function clearInput() { for (const m of men) if (m.isOwn) { m.hasInput = false; m.inputDx = 0; m.inputDy = 0; } }
+  function walkTo(x, z) {
+    const ents = men.filter((m) => m.isOwn && m.unitId != null && selectedUnits.has(m.unitId));
+    if (!ents.length) return { ok: false, error: 'no-selection' };
+    const lim2 = halfSize * 0.96;
+    for (const m of ents) { m.target = { x: Math.max(-lim2, Math.min(lim2, x)), z: Math.max(-lim2, Math.min(lim2, z)) }; m.hasInput = false; m.localMoveAt = performance.now(); }
+    return { ok: true, water: field.isWater(x, z) };
+  }
+  function getControl() {
+    const e = ownSelectedEnt();
+    if (!e) return null;
+    return { unitId: srvUnitId(e.unitId), stamina: 100, maxStamina: 100, swimming: false, walking: e.walking, rescued: 0, inWater: false, x: Math.round(e.x * 100) / 100, z: Math.round(e.z * 100) / 100, activity: e.walking ? 'walking' : 'idle', gathering: false, selectedCount: selectedUnits.size };
+  }
+  function srvUnitId(id) { return id; }
+  function localToUnit(lx, lz, tlat, tlng) {
+    const [lat, lng] = field.toLatLng(lx, lz);
+    const uz = (tlat - lat) / DEG_PER_UNIT;
+    const ux = (lng - tlng) * Math.cos(tlat * Math.PI / 180) / DEG_PER_UNIT;
+    return [ux, uz];
+  }
+  function localOfUnitPub(ux, uz, tlat, tlng) { return localOfUnit(tlat, tlng, ux, uz); }
+  function unitLocalToServer(unitId) {
+    const m = men.find((x) => x.unitId === unitId && x.isOwn);
+    if (!m) return null;
+    const [ux, uz] = localToUnit(m.x, m.z, m.tlat || lat0, m.tlng || lng0);
+    return { unitId, x: Math.round(ux * 100) / 100, z: Math.round(uz * 100) / 100, heading: Math.round(m.heading * 100) / 100 };
+  }
+  function setMovingUnits(list) {
+    const want = new Map();
+    for (const mu of list || []) {
+      const [lx, lz] = field.fromLatLng(mu.lat, mu.lng);
+      if (Math.abs(lx) > halfSize * 1.04 || Math.abs(lz) > halfSize * 1.04) continue;
+      want.set(mu.key, { mu, lx, lz });
+    }
+    for (let i = movingEnts.length - 1; i >= 0; i--) {
+      const m = movingEnts[i];
+      if (!want.has(m.key)) { movingGroup.remove(m.root); m.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); movingEnts.splice(i, 1); }
+    }
+    for (const [key, { mu, lx, lz }] of want) {
+      let m = movingEnts.find((x) => x.key === key);
+      if (!m) {
+        let root, mesh = null, prop = null;
+        if (mu.route === 'naval') { const v = createVehicle(mu.kind || 'transport_ship', textures.clayNormal, mu.colorHex || '#dc1f1a'); root = v.group; root.scale.setScalar(H * 0.92); }
+        else if (mu.route === 'air') { const a = createAirplane({ bodyHex: '#e6edf3', wingHex: mu.colorHex || '#dc1f1a', accentHex: '#3b4048', clayNormal: textures.clayNormal }); root = a.group; root.scale.setScalar((5.4 * H) / 1.12); prop = a.prop; }
+        else { mesh = createStickman({ colorHex: mu.colorHex || '#dc1f1a', clayNormal: textures.clayNormal, unitHeight: H }); root = mesh.root; root.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; } }); }
+        movingGroup.add(root);
+        m = { key, root, mesh, prop, phase: rnd() * 6.28, seed: rnd(), visible: false, route: mu.route };
+        movingEnts.push(m);
+      }
+      m.visible = true; m.route = mu.route;
+      const y = Math.max(field.heightAt(lx, lz), field.waterYAt(lx, lz));
+      m.root.position.set(lx, y + (mu.route === 'air' ? 18 : mu.route === 'naval' ? 0.1 : 0), lz);
+      const [fx, fz] = field.fromLatLng(mu.fromLat, mu.fromLng), [tx, tz] = field.fromLatLng(mu.toLat, mu.toLng);
+      m.root.rotation.y = Math.atan2(tx - fx, tz - fz);
+    }
   }
 
   function getState() {
@@ -462,6 +663,10 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
       nodes: nodesBuilt,
       planes: planes.length,
       territory: currentTerritory ? currentTerritory.code : null,
+      selectedUnit: selectedUnitId,
+      selectedUnits: [...selectedUnits],
+      movingUnits: movingEnts.filter((m) => m.visible).length,
+      menList: men.map((m) => { const p = m.mesh.root.position.clone(); p.y += H * 0.5; const pr = p.project(camera); const rect = renderer.domElement.getBoundingClientRect(); return { unitId: m.unitId, mine: m.isOwn, x: Math.round(m.x * 100) / 100, z: Math.round(m.z * 100) / 100, screen: { x: Math.round(rect.left + (pr.x * 0.5 + 0.5) * rect.width), y: Math.round(rect.top + (-pr.y * 0.5 + 0.5) * rect.height) } }; }),
       owner: currentTerritory && currentTerritory.owner ? currentTerritory.owner.pid : null,
       camera: { dist: Math.round(rig.dist * 10) / 10, az: Math.round(rig.az * 10) / 10, el: Math.round(rig.el * 10) / 10, fx: Math.round(rig.focus.x * 10) / 10, fz: Math.round(rig.focus.z * 10) / 10 },
       probe: {
@@ -489,10 +694,12 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
   }
 
   return {
-    kind: 'region', scene, camera, rig, field, terrain, water, marker, men, trees, sky: null,
+    kind: 'region', scene, camera, rig, field, terrain, water, marker, men, trees, sky: null, selRing, selRings,
     H, halfSize, anchor: { lat: lat0, lng: lng0 },
     DEFAULT_POSE, INTRO_POSE,
-    setMarker, pick, update, getState, applyState, setOwnerTint, dispose,
-    get planes() { return planes; }
+    setMarker, pick, pickMan, update, getState, applyState, setOwnerTint, dispose,
+    selectMan, setSelection, selectInRect, getSelectedUnits, setInput, clearInput, walkTo, getControl, localToUnit, localOfUnit: localOfUnitPub, unitLocalToServer, setMovingUnits,
+    get planes() { return planes; },
+    get selectedUnit() { return selectedUnitId; }
   };
 }

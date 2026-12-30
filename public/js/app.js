@@ -21,6 +21,27 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const STEP_NAMES = ['전체', '1차', '2차', '3차'];
 const RES_SHORT = { iron: '철광석', copper: '구리', coal: '석탄', gold: '금', stone: '석재', wood: '목재', food: '식량', oil: '석유', rare: '희귀' };
+// v2.2.0 — 왼쪽 위 HUD 재료명과 3D 라벨·카드·토스트가 모두 같은 이름/아이콘을 쓴다
+const RES_ICON = {
+  iron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l5-12h6l5 12z"/><path d="M8 12h8"/></svg>',
+  copper: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/></svg>',
+  coal: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16l3-7 5 3 3-6 3 10z"/><path d="M4 19h16"/></svg>',
+  gold: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h10l4 6-9 10L3 11z"/><path d="M3 11h18"/></svg>',
+  stone: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19l2-9 6-5 6 4 2 10z"/><path d="M9 8l1 11M15 5l-2 14"/></svg>',
+  wood: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19L18 5"/><path d="M4 14l6-8"/><path d="M10 20l10-11"/></svg>',
+  food: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V9"/><path d="M12 9c0-4 3-6 7-6 0 4-3 6-7 6z"/><path d="M12 12c0-3-2.5-5-6-5 0 3.5 2.5 5 6 5z"/></svg>',
+  oil: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c3 4 5 6.5 5 9.5A5 5 0 017 12.5C7 9.5 9 7 12 3z"/></svg>',
+  rare: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.6 5.8L21 10l-4.8 4 1.4 6.2L12 17l-5.6 3.2L7.8 14 3 10l6.4-1.2z"/></svg>'
+};
+function resIcon(k, cls = 'ric') { return `<i class="${cls}" data-res="${k}">${RES_ICON[k] || ''}</i>`; }
+function costChips(cost) {
+  const res = gameState && gameState.me ? gameState.me.res : {};
+  return Object.entries(cost || {}).map(([k, v]) => {
+    const own = Math.floor(res[k] || 0);
+    const ok = own >= v;
+    return `<span class="cost-chip ${ok ? 'ok' : 'short'}" data-cost="${k}">${resIcon(k)}<span>${RES_SHORT[k] || k}</span><b>${own}/${v}</b></span>`;
+  }).join('');
+}
 const fmtSec = (s) => { s = Math.max(0, Math.ceil(Number(s) || 0)); return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`; };
 
 let renderer = null;
@@ -54,11 +75,15 @@ let cardTarget = null;         // {type:'point'|'man', lat,lng, code}
 let cardToken = 0;
 let selectedManUnitId = null;
 let selectedGlobeMan = null;
+let placeMode = null;          // v2.2.0 — { mode:'build'|'move', type, buildingId, tcode }
+let selBox = null;             // v2.2.0 — 롱프레스 사각형 다중 선택 { id, x0, y0, x1, y1, active, timer, t0 }
+let ghostAcc = 0;
 
 // UI state
-const ui = { sheetTab: null, buildTerr: null, milTarget: null, milFrom: null, charUnit: null, resSig: '' };
+const ui = { sheetTab: null, buildTerr: null, milTarget: null, milFrom: null, charUnit: null, resSig: '', sub: { build: '1', craft: 'personal', research: '1', map: 'mine' } };
 let toastTimer = null;
 let lastStateFetch = 0;
+let stateRecvPerf = performance.now();
 
 const params = new URLSearchParams(location.search);
 quality = params.get('q') || null;
@@ -76,16 +101,24 @@ function pointInRing(lng, lat, ring) {
   }
   return inside;
 }
-function buildPolyIndex(regions) {
-  const seen = new Map();
+let zoneMeta = new Map();    // code -> equal_zones.json 구역 정보(면적·대륙·바이옴 등)
+function buildPolyIndex(zonesData) {
   const out = new Map();
-  for (const c of regions.countries) {
-    if (c.c === 'Antarctica' || c.c === 'Seven seas (open ocean)') continue;
-    let iso = c.iso || (c.n === '북키프로스' ? 'XNC' : c.n === '소말릴란드' ? 'XSO' : 'X' + c.e.slice(0, 4).toUpperCase());
-    if (seen.has(c.iso || iso)) { const k = seen.get(c.iso || iso) + 1; seen.set(c.iso || iso, k); iso = iso + k; } else seen.set(c.iso || iso, 1);
-    out.set(iso, { rings: c.r, bbox: c.b, name: c.n });
+  zoneMeta = new Map();
+  for (const z of zonesData.zones || []) {
+    out.set(z.code, { rings: z.rings, bbox: z.bbox, name: z.name });
+    zoneMeta.set(z.code, z);
   }
   return out;
+}
+function fmtArea(km) { return (Math.round(Number(km) || 0)).toLocaleString('ko-KR') + ' km²'; }
+function oceanLabel(lat, lng) {
+  if (lat < -60) return '남극 · 플레이 구역 아님';
+  if (lat > 66) return '북극해 · 바다';
+  const L = ((lng + 180) % 360 + 360) % 360 - 180;
+  if (L >= -70 && L <= 20) return '대서양 · 바다';
+  if (L > 20 && L <= 120) return '인도양 · 바다';
+  return '태평양 · 바다';
 }
 function territoryCodeAt(lat, lng) {
   const L = ((lng + 180) % 360 + 360) % 360 - 180;
@@ -172,12 +205,13 @@ function connectWs() {
 // ===========================================================================
 function applyGameState(st) {
   const prevOwnerKey = gameState ? ownerSigOf(activeKind) : '';
+  stateRecvPerf = performance.now();
   gameState = st;
   joined = true;
   selectedManUnitId = selectedManUnitId; // 유지
   // 플레이어 칩 / 자원 바
   updateHud();
-  // 지구본: 실제 플레이어 졸라맨·항공기만 반영
+  // 지구본: 실제 플레이어 인간·항공기만 반영
   if (globe) globe.applyState(st);
   // 영토 소유권 오버레이(지구본) + 깃발
   const sig = st.territories.map((t) => t.code + ':' + (t.owner ? t.owner.colorHex : '')).join(',');
@@ -222,17 +256,25 @@ function checkOwnerStaleness() {
     if (hex !== miniWorld.ownerHex) { disposeMini(); }
   }
 }
+function ownerAtLatLng(lat, lng) {
+  if (!gameState) return null;
+  const code = territoryCodeAt(lat, lng);
+  if (!code) return null;
+  const t = gameState.territories.find((x) => x.code === code);
+  return t && t.owner ? { pid: t.owner.pid, colorHex: t.owner.colorHex } : null;
+}
 function drawGlobeOwnership() {
   if (!globe || !gameState) return;
-  const circles = [];
+  const zones = [];
   const flags = [];
   for (const t of gameState.territories) {
     const p = polys.get(t.code);
     if (!p) continue;
-    circles.push({ rings: p.rings, bbox: p.bbox, colorHex: t.owner ? t.owner.colorHex : null });
+    zones.push({ code: t.code, rings: p.rings, bbox: p.bbox, owner: t.owner });
     if (t.owner) flags.push({ lat: t.lat, lng: t.lng, hex: t.owner.colorHex });
   }
-  globe.drawOwnership(circles);
+  // v2.2.0 국경 = 플레이어 영향력 외곽선: 같은 소유자 인접 구역 사이 내부 선은 합치고 바깥 변만 진하게
+  globe.drawOwnership(zones, ownerAtLatLng);
   globe.setFlags(flags);
 }
 
@@ -240,10 +282,10 @@ function drawGlobeOwnership() {
 // 월드 생성/정리
 // ===========================================================================
 function disposeRegion() {
-  if (regionWorld) { regionWorld.rig.enabled = false; regionWorld.dispose(); regionWorld = null; }
+  if (regionWorld) { regionWorld.rig.enabled = false; regionWorld.dispose(); regionWorld = null; try { renderer.renderLists.dispose(); } catch (_) {} }
 }
 function disposeMini() {
-  if (miniWorld) { miniWorld.rig.enabled = false; miniWorld.dispose(); miniWorld = null; }
+  if (miniWorld) { miniWorld.rig.enabled = false; miniWorld.dispose(); miniWorld = null; try { renderer.renderLists.dispose(); } catch (_) {} }
   selectedManUnitId = null;
 }
 function ownerInfoFor(anchor) {
@@ -505,7 +547,7 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.1 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.2 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
@@ -514,6 +556,7 @@ async function goToStage(target, opts = {}) {
   if (opts.via === 'double-tap' && target <= stage) return false;
   if (target > 0 && !token) { showToast('먼저 닉네임으로 입장하세요.', 'err'); $('#joinOverlay').hidden = false; return false; }
   busy = true;
+  if (placeMode) exitPlacement();
   clearPendingTap();
   closeSheetSoft();
   cardToken++;
@@ -527,12 +570,8 @@ async function goToStage(target, opts = {}) {
     if (opts.lat != null && opts.lng != null) anchor = { lat: opts.lat, lng: opts.lng };
     const lpValid = lastPoint && Number.isFinite(lastPoint.lat) && Number.isFinite(lastPoint.lng) ? lastPoint : null;
     if (!anchor && target >= 1) anchor = lpValid || miniAnchor || regionAnchor || vec3ToLatLng(globe.camera.position.clone().normalize());
-    if (target === 3 && anchor && !opts.noSnap) {
-      const sn = snapAnchorForMini(anchor.lat, anchor.lng);
-      if (sn.snapped && (stage !== 2 || Math.hypot((anchor.lat - sn.lat) * 111, (anchor.lng - sn.lng) * 80) > 1)) {
-        anchor = { lat: sn.lat, lng: sn.lng };
-      } else if (sn.snapped) anchor = { lat: sn.lat, lng: sn.lng };
-    }
+    // v2.2.0 — 더블 탭한 실제 지점(lat,lng)을 중심으로 열린다. 내 구역으로 강제 스냅하지 않는다.
+    // (하단 3차 버튼·내 기지로 이동 버튼·지도/인간 탭의 3차 이동은 명시적으로 구역 중심 좌표를 넘긴다.)
     if (opts.lat != null && opts.lng != null) { /* anchor set */ }
     if (target >= 2 && anchor) lastPoint = { lat: anchor.lat, lng: anchor.lng };
     if (opts.reanchor && target === stage) {
@@ -599,20 +638,58 @@ const ptrs = new Map();
 let tapInfo = null, lastTap = null, multiTouch = false;
 canvas.addEventListener('pointerdown', (e) => {
   ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  if (ptrs.size === 1) { tapInfo = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false }; multiTouch = false; }
-  else multiTouch = true;
+  if (ptrs.size === 1) {
+    tapInfo = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), moved: false, pointerType: e.pointerType };
+    multiTouch = false;
+  } else { multiTouch = true; tapInfo = null; if (selBox) { /* 두 손가락 제스처로 전환 */ } }
+  // v2.2.0 — 2·3차 월드: 롱프레스(350ms) 또는 Alt/Ctrl+드래그로 사각형 다중 선택
+  if (ptrs.size === 1 && (stage === 2 || stage === 3) && !placeMode && token) {
+    selBox = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, active: false, timer: null };
+    // PC: Alt/Ctrl+드래그 (우클릭·Shift+드래그는 화면 회전이므로 제외) · 터치/펜: 꾹 누르기(롱프레스 350ms)
+    if (e.button === 0 && (e.altKey || e.ctrlKey || e.metaKey)) { beginBoxSelect(e.pointerId, e.clientX, e.clientY); }
+    else if (e.button === 0 && !e.shiftKey && e.pointerType !== 'mouse') {
+      const sb = selBox;
+      sb.timer = setTimeout(() => {
+        const cur = ptrs.get(e.pointerId);
+        // 누른 채 350ms 이상 그 자리에 머문 경우에만 선택 모드 (그 전에 9px 넘게 움직이면 카메라 드래그)
+        if (selBox === sb && cur && Math.hypot(cur.x - sb.x0, cur.y - sb.y0) <= 9) {
+          beginBoxSelect(e.pointerId, e.clientX, e.clientY);
+          if (selBoxEl) selBoxEl.classList.add('vibrate');
+          showToast('선택 모드 — 드래그해서 여러 인간을 선택하세요', '', 1200);
+        }
+      }, 350);
+    }
+  }
 });
 canvas.addEventListener('pointermove', (e) => {
   const p = ptrs.get(e.pointerId);
-  if (!p) return;
-  p.x = e.clientX; p.y = e.clientY;
+  if (p) { p.x = e.clientX; p.y = e.clientY; }
   if (tapInfo && tapInfo.id === e.pointerId) {
     const d = Math.hypot(e.clientX - tapInfo.x, e.clientY - tapInfo.y);
     if (d > 9) tapInfo.moved = true;
   }
+  if (selBox && selBox.id === e.pointerId) {
+    if (selBox.active) { drawSelBox(e.clientX, e.clientY); return; }
+    if (Math.hypot(e.clientX - selBox.x0, e.clientY - selBox.y0) > 9) {
+      // 드래그 시작 → 롱프레스 선택 취소 (카메라 팬/회전을 막지 않는다)
+      if (selBox.timer) clearTimeout(selBox.timer);
+      selBox = null;
+      clearPendingTap(); lastTap = null;
+    }
+  }
+  // 배치 모드: 포인터를 따라 반투명 고스트/미리보기 갱신
+  if (placeMode && stage === 3 && activeKind === 'mini' && !selBox) {
+    const now = performance.now();
+    if (now - ghostAcc > 70) { ghostAcc = now; updateGhostAt(e.clientX, e.clientY); }
+  }
 });
 function ptrEnd(e) {
   ptrs.delete(e.pointerId);
+  if (selBox && selBox.id === e.pointerId) {
+    if (selBox.timer) clearTimeout(selBox.timer);
+    if (selBox.active) { finishBoxSelect(); tapInfo = null; }
+    else { selBox = null; }
+  }
   if (tapInfo && tapInfo.id === e.pointerId) {
     const dt = performance.now() - tapInfo.t;
     const dist = Math.hypot(e.clientX - tapInfo.x, e.clientY - tapInfo.y);
@@ -670,36 +747,21 @@ function handleSingleTap(x, y) {
     selectPoint(hit.lat, hit.lng, 'globe');
   } else if (stage === 2) {
     if (!regionWorld) return;
+    const rm = regionWorld.pickMan ? regionWorld.pickMan(x, y) : null;
+    if (rm && rm.isOwn && rm.unitId != null) { selectRegionMan(rm); return; }
     const hit = regionWorld.pick(x, y);
     if (!hit) return;
     regionWorld.setMarker(hit.x, hit.z);
     selectPoint(hit.lat, hit.lng, 'region', hit);
   } else if (stage === 3) {
     if (!miniWorld) return;
+    if (placeMode) { handlePlacementTap(x, y); return; }
     const hit = miniWorld.pick(x, y);
     if (!hit) return;
     if (hit.type === 'man') { selectMiniMan(hit.man); return; }
     if (hit.type === 'node') { selectMiniNode(hit.node); return; }
-    // 선택한 내 졸라맨이 있으면 지면 탭 = 걷기/수영 이동 (보조 조작)
-    const sel = miniWorld.men.find((m) => m.unitId === miniWorld.selectedUnit);
-    if (sel && sel.isOwn) {
-      const res = miniWorld.walkTo(hit.x, hit.z);
-      if (res && res.ok) {
-        miniWorld.setMarker(hit.x, hit.z);
-        infoToken++;
-        $('#infoCard').hidden = false;
-        $('#infoKicker').textContent = '이동 명령';
-        $('#infoTitle').textContent = res.water ? `${sel.name} → 바다로 수영 중… (체력 주의)` : `${sel.name} 이동 중…`;
-        $('#infoLatLng').textContent = formatLatLng(hit.lat, hit.lng);
-        fillRows({ continent: '—', subregion: res.water ? '바다 (수영)' : '—', country: '—' });
-        $('#infoBiome').textContent = res.water ? '바다' : (miniWorld.field.biomeAt(hit.x, hit.z));
-        $('#terrBox').hidden = true;
-        $('#infoActions').hidden = true;
-        $('#infoFoot').textContent = '조이스틱을 밀어 직접 조종하거나, 지면을 탭해 그곳으로 이동하세요.';
-        cardTarget = { type: 'walk', lat: hit.lat, lng: hit.lng };
-        return;
-      }
-    }
+    if (hit.type === 'building') { selectBuildingInfo(hit.building); return; }
+    // v2.2.0 — 직접 이동 조종은 조이스틱만 사용한다. 지면 탭은 구역 정보 확인만 수행.
     miniWorld.setMarker(hit.x, hit.z);
     selectPoint(hit.lat, hit.lng, 'mini', hit);
   }
@@ -713,11 +775,22 @@ function formatLatLng(lat, lng) {
   const ns = lat >= 0 ? 'N' : 'S', ew = lng >= 0 ? 'E' : 'W';
   return `${Math.abs(lat).toFixed(2)}° ${ns} · ${Math.abs(lng).toFixed(2)}° ${ew}`;
 }
-function fillRows({ continent = '—', subregion = '—', country = '—', biome = '—' }) {
+function fillRows({ continent = '—', subregion = '—', zoneNo = '—', area = '—', biome = '—' }) {
   $('#infoContinent').textContent = continent;
   $('#infoSubregion').textContent = subregion;
-  $('#infoCountry').textContent = country;
+  if ($('#infoZoneNo')) $('#infoZoneNo').textContent = zoneNo;
+  if ($('#infoArea')) $('#infoArea').textContent = area;
   $('#infoBiome').textContent = biome;
+}
+// 구역(동일 넓이 구역) 정보로 정보 카드 행을 채운다 — 실제 국가명은 표시하지 않는다
+function fillRowsFromTerritory(terr, biomeText) {
+  if (!terr) { fillRows({ continent: '대양', subregion: '—', zoneNo: '—', area: '—', biome: biomeText || '바다' }); return; }
+  fillRows({
+    continent: terr.continentKo || '—', subregion: terr.subregionKo || '—',
+    zoneNo: `${terr.code} (${terr.zoneNo != null ? '구역 ' + terr.zoneNo : terr.code})`,
+    area: `${fmtArea(terr.areaKm)} · 동일 넓이`,
+    biome: biomeText || terr.biomeKo || '—'
+  });
 }
 async function geocode(lat, lng) {
   const res = await fetch(`/api/geo/reverse?lat=${encodeURIComponent(lat.toFixed(4))}&lng=${encodeURIComponent(lng.toFixed(4))}`);
@@ -732,6 +805,9 @@ function terrBoxHtml(terr) {
   const parts = [];
   const own = terr.owner;
   parts.push(`<div class="terr-row"><span class="k">영토</span><b data-testid="terr-name">${terr.name}</b></div>`);
+  parts.push(`<div class="terr-row"><span class="k">구역 번호</span><b data-testid="terr-code">${terr.code}${terr.zoneNo != null ? ' · 구역 ' + terr.zoneNo : ''}</b></div>`);
+  parts.push(`<div class="terr-row"><span class="k">구역 면적</span><span data-testid="terr-area">${fmtArea(terr.areaKm)} · 동일 넓이</span></div>`);
+  parts.push(`<div class="terr-row"><span class="k">대륙 · 바이옴</span><span data-testid="terr-continent">${terr.continentKo || '—'} · ${terr.biomeKo || '—'}</span></div>`);
   parts.push(own
     ? `<div class="terr-row"><span class="k">소유자</span><span class="terr-owner" data-testid="terr-owner">${colorDot(own.colorHex)} ${own.nickname}${own.protected ? ' <span class="tag ok">보호 중</span>' : ''}</span></div>`
     : `<div class="terr-row"><span class="k">소유자</span><span class="terr-owner" data-testid="terr-owner">없음 (점령 가능)</span></div>`);
@@ -744,6 +820,8 @@ function terrBoxHtml(terr) {
     for (const n of nodes) agg[n.res] = (agg[n.res] || 0) + n.amount;
     const top = Object.entries(agg).sort((a, b) => b[1] - a[1]).slice(0, 5);
     parts.push(`<div class="terr-row"><span class="k">채집 자원</span><span class="terr-res" data-testid="terr-res">${top.map(([k, v]) => `<span>${RES_SHORT[k] || k} ${v}/회</span>`).join('')}</span></div>`);
+  } else if (Array.isArray(terr.resources) && terr.resources.length) {
+    parts.push(`<div class="terr-row"><span class="k">채집 가능 자원</span><span class="terr-res" data-testid="terr-res">${terr.resources.map((k) => `<span>${RES_KO[k] || RES_SHORT[k] || k}</span>`).join('')}</span></div>`);
   } else {
     const top = Object.entries(inc).sort((a, b) => b[1] - a[1]).slice(0, 4);
     parts.push(`<div class="terr-row"><span class="k">주요 자원</span><span class="terr-res" data-testid="terr-res">${top.map(([k, v]) => `<span>${RES_SHORT[k] || k}</span>`).join('')}</span></div>`);
@@ -761,7 +839,7 @@ function terrBoxHtml(terr) {
 }
 
 function refreshCardTerritory() {
-  if (!cardTarget || cardTarget.type === 'walk' || cardTarget.type === 'node' || !gameState) return;
+  if (!cardTarget || ['walk', 'node', 'building', 'multi'].includes(cardTarget.type) || !gameState) return;
   if (cardTarget.type === 'node') return;
   const terr = territoryFor(cardTarget.lat, cardTarget.lng);
   const box = $('#terrBox');
@@ -784,15 +862,23 @@ function syncCardButtons(terr) {
     btnApproach.hidden = false;
     btnApproach.textContent = stage === 0 ? '이 지점 1차 확대' : stage === 1 ? '이 지점 2차 재구성 →' : '이 지점 3차 초근접 →';
   } else btnApproach.hidden = true;
-  // 점령/공격 버튼
-  btnClaim.hidden = true; btnAttack.hidden = true;
+  // 점령/공격/이동 버튼 (내 구역이면 공격이 아니라 이동·귀환)
+  btnClaim.hidden = true; btnAttack.hidden = true; btnAttack.textContent = '공격 준비';
   if (terr && token && gameState) {
     if (!terr.owner) btnClaim.hidden = false;
     else if (!terr.mine) btnAttack.hidden = false;
+    else { btnAttack.hidden = false; btnAttack.textContent = '이동·귀환'; }
   }
-  actions.hidden = btnApproach.hidden && btnClaim.hidden && btnAttack.hidden && btnGather.hidden;
+  const btnHomeEl = $('#btnHome');
+  if (btnHomeEl) btnHomeEl.hidden = !(terr && terr.mine && stage < 3 && token && gameState);
+  actions.hidden = btnApproach.hidden && btnClaim.hidden && btnAttack.hidden && btnGather.hidden && (!btnHomeEl || btnHomeEl.hidden);
 }
 
+function zoneInfoAt(lat, lng) {
+  const code = territoryCodeAt(lat, lng);
+  const terr = code && gameState ? gameState.territories.find((x) => x.code === code) : null;
+  return terr || null;
+}
 function selectPoint(lat, lng, kind, hit) {
   const tokenNow = ++infoToken;
   cardTarget = { type: 'point', lat, lng };
@@ -803,32 +889,29 @@ function selectPoint(lat, lng, kind, hit) {
   if (kind === 'globe') globe.setMarker(lat, lng);
   const card = $('#infoCard');
   card.hidden = false;
-  $('#infoKicker').textContent = '선택한 지점';
-  $('#infoTitle').textContent = '확인 중…';
   $('#infoLatLng').textContent = formatLatLng(lat, lng);
   fillRows({});
   $('#terrBox').hidden = true;
   $('#infoActions').hidden = true;
   const biomes = { region: '지역 월드', mini: '초근접 월드', globe: '지구본' };
-  $('#infoFoot').textContent = stage === 0 ? '연속 두 번 터치하면 1차로 쑥 들어가 확대됩니다.' : stage === 1 ? '연속 두 번 터치하면 2차 재구성 월드로 쑥 들어갑니다.' : stage === 2 ? '연속 두 번 터치하면 3차 초근접 월드로 쑥 들어갑니다.' : '졸라맨을 탭해 선택하면 조이스틱으로 조종할 수 있습니다.';
-  const terr = gameState && token ? territoryFor(lat, lng) : null;
-  if (terr) refreshCardTerritory(); else syncCardButtons(null);
-  geocode(lat, lng).then((data) => {
-    if (tokenNow !== infoToken) return;
-    $('#infoTitle').textContent = data.label;
-    $('#infoLatLng').textContent = formatLatLng(data.lat, data.lng);
-    let biome = '—';
+  $('#infoFoot').textContent = stage === 0 ? '연속 두 번 터치하면 1차로 쑥 들어가 확대됩니다.' : stage === 1 ? '연속 두 번 터치하면 2차 재구성 월드로 쑥 들어갑니다.' : stage === 2 ? '연속 두 번 터치하면 3차 초근접 월드로 쑥 들어갑니다.' : '인간을 탭해 선택하면 조이스틱으로 조종할 수 있습니다.';
+  // 국경·국가 기준이 아닌 동일 넓이 구역 기준으로만 표시
+  const terr = zoneInfoAt(lat, lng);
+  if (terr) {
+    $('#infoKicker').textContent = '선택한 구역';
+    $('#infoTitle').textContent = terr.name;
+    let biome = terr.biomeKo;
     if (kind === 'region' && regionWorld && hit) biome = regionWorld.field.biomeAt(hit.x, hit.z);
     else if (kind === 'mini' && miniWorld && hit) biome = miniWorld.field.biomeAt(hit.x, hit.z);
-    else if (terr) biome = terr.biomeKo;
-    fillRows({
-      continent: data.continent ? data.continent.ko : '—',
-      subregion: data.subregion ? data.subregion.ko : (data.ocean ? '바다' : '—'),
-      country: data.country ? data.country.nameKo : '—',
-      biome
-    });
-    $('#infoKicker').textContent = data.kind === 'ocean' ? '선택한 바다' : '선택한 영토';
-  }).catch(() => { if (tokenNow === infoToken) $('#infoTitle').textContent = '지역 정보를 불러오지 못했습니다'; });
+    fillRowsFromTerritory(terr, biome);
+    refreshCardTerritory();
+  } else {
+    const label = oceanLabel(lat, lng);
+    $('#infoKicker').textContent = '선택한 바다';
+    $('#infoTitle').textContent = label;
+    fillRows({ continent: '대양', subregion: '—', zoneNo: '—', area: '—', biome: label.includes('남극') ? '얼음' : '바다' });
+    syncCardButtons(null);
+  }
   if (stage < 3) lastPoint = { lat, lng };
 }
 
@@ -840,21 +923,18 @@ function selectGlobeMan(man) {
   cardTarget = { type: 'man', lat: man.lat, lng: man.lng, unitId: null };
   $('#statusBox').hidden = true;
   $('#infoCard').hidden = false;
-  $('#infoKicker').textContent = '졸라맨 (지구본 미니어처)';
+  $('#infoKicker').textContent = '인간 (지구본 미니어처)';
   $('#infoTitle').textContent = `${man.name} · ${man.city}`;
   $('#infoLatLng').textContent = formatLatLng(man.lat, man.lng);
   $('#terrBox').hidden = true;
-  fillRows({ continent: '확인 중…', subregion: '—', country: '—', biome: '—' });
+  fillRows({});
   $('#btnApproach').hidden = false;
   $('#btnApproach').textContent = '이 지점 2차 재구성 →';
   $('#btnClaim').hidden = true; $('#btnAttack').hidden = true;
   $('#infoActions').hidden = false;
   $('#infoFoot').textContent = '연속 두 번 터치하면 이 주변을 새로 빚은 2차 월드로 들어갑니다.';
   lastPoint = { lat: man.lat, lng: man.lng };
-  geocode(man.lat, man.lng).then((data) => {
-    if (cardTarget && cardTarget.type === 'man' && cardTarget.lat !== man.lat) return;
-    fillRows({ continent: data.continent ? data.continent.ko : '—', subregion: data.subregion ? data.subregion.ko : '—', country: data.country ? data.country.nameKo : '—', biome: '—' });
-  }).catch(() => {});
+  { const terr = zoneInfoAt(man.lat, man.lng); fillRowsFromTerritory(terr, terr ? terr.biomeKo : '—'); }
 }
 
 function selectMiniMan(man) {
@@ -872,35 +952,66 @@ function selectMiniMan(man) {
   const tokenNow = infoToken;
   $('#infoCard').hidden = false;
   const own = man.isOwn;
-  $('#infoKicker').textContent = own ? '플레이어 · 클레이 졸라맨' : '다른 플레이어의 졸라맨';
+  $('#infoKicker').textContent = own ? '플레이어 · 클레이 인간' : '다른 플레이어의 인간';
   $('#infoTitle').textContent = `${man.name}`;
   $('#infoLatLng').textContent = formatLatLng(man.lat, man.lng);
-  if (man.unitId != null && gameState) {
-    const terr = territoryFor(man.lat, man.lng);
+  {
+    const terr = zoneInfoAt(man.lat, man.lng);
     if (terr) { $('#terrBox').innerHTML = terrBoxHtml(terr); $('#terrBox').hidden = false; }
-    fillRows({ continent: '—', subregion: '—', country: '—', biome: miniWorld.field.biomeAt(man.x, man.z) });
-  } else {
-    $('#terrBox').hidden = true;
-    fillRows({ continent: '—', subregion: '—', country: '—', biome: miniWorld.field.biomeAt(man.x, man.z) });
+    else $('#terrBox').hidden = true;
+    fillRowsFromTerritory(terr, miniWorld.field.biomeAt(man.x, man.z));
   }
   $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
   $('#infoActions').hidden = true;
   $('#infoFoot').textContent = own
     ? '조이스틱으로 걷거나 바다를 수영하세요(체력 소모). 자원 노드를 탭해 그 자원을 채집하도록 지시할 수 있습니다 — 가서 캐고 돌아와야 창고에 적재됩니다.'
-    : '다른 플레이어의 졸라맨입니다.';
+    : '다른 플레이어의 인간입니다.';
   if (own) lastPoint = { lat: man.lat, lng: man.lng };
   updateManStatusUi();
   syncJoystickUi();
-  if (own && man.unitId != null) geocode(man.lat, man.lng).then((data) => {
-    if (tokenNow !== infoToken) return;
-    fillRows({ continent: data.continent ? data.continent.ko : '—', subregion: data.subregion ? data.subregion.ko : '—', country: data.country ? data.country.nameKo : '—', biome: miniWorld ? miniWorld.field.biomeAt(man.x, man.z) : '—' });
-  }).catch(() => {});
+
 }
 
-// 졸라맨 정보 카드의 상태 줄 (이동 중 / 채집 중 / 운반 중 / 건설 중)
+// v2.2.0 — 2차 월드 인간 선택 카드
+function selectRegionMan(ent) {
+  if (!regionWorld || !gameState) return;
+  infoToken++;
+  selectedGlobeMan = null;
+  if (globe) globe.selectMan(null);
+  regionWorld.selectMan(ent.unitId);
+  regionWorld.setMarker(null);
+  cardTarget = { type: 'man', lat: 0, lng: 0, unitId: ent.unitId, region: true };
+  const pl = gameState.players.find((p) => p.pid === ent.pid);
+  $('#infoCard').hidden = false;
+  $('#infoKicker').textContent = ent.isOwn ? '플레이어 · 클레이 인간' : '다른 플레이어의 인간';
+  $('#infoTitle').textContent = `${ent.name || '인간'}`;
+  $('#infoLatLng').textContent = '2차 지역 월드';
+  const terr = gameState.territories.find((t) => t.code === (regionWorld.anchorCode || ''));
+  if (terr) { $('#terrBox').innerHTML = terrBoxHtml(terr); $('#terrBox').hidden = false; } else $('#terrBox').hidden = true;
+  fillRowsFromTerritory(terr, terr ? terr.biomeKo : '—');
+  $('#statusBox').hidden = false;
+  $('#manStatus').textContent = `플레이어: ${pl ? pl.nickname : '—'}${ent.isOwn ? ' (나)' : ''}${pl && pl.protected ? ' · 🛡️ 보호 중' : ''}`;
+  $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
+  const bh = $('#btnHome'); if (bh) bh.hidden = true;
+  const bm = $('#btnMoveBuilding'); if (bm) bm.hidden = true;
+  $('#infoActions').hidden = true;
+  $('#infoFoot').textContent = ent.isOwn
+    ? '가상 조이스틱으로 선택한 인간이 2차 월드 안을 직접 걷습니다. 길게 눌러 드래그하거나 Alt/Ctrl+드래그로 여러 인간을 선택할 수 있습니다. 지면 탭은 구역 정보 확인만 합니다.'
+    : '다른 플레이어의 인간입니다.';
+  syncJoystickUi();
+}
+
+// 인간 정보 카드의 상태 줄 (이동 중 / 채집 중 / 운반 중 / 건설 중)
 function updateManStatusUi() {
   const box = $('#statusBox'), el = $('#manStatus');
-  if (!miniWorld || !cardTarget || cardTarget.type !== 'man' || cardTarget.unitId == null) { box.hidden = true; return; }
+  if (!cardTarget || cardTarget.type !== 'man' || cardTarget.unitId == null) { box.hidden = true; return; }
+  if (cardTarget.region) {
+    const re = regionWorld && regionWorld.men.find((m) => m.unitId === cardTarget.unitId);
+    if (!re) { box.hidden = true; return; }
+    box.hidden = false; el.textContent = re.walking ? '이동 중' : '대기';
+    return;
+  }
+  if (!miniWorld) { box.hidden = true; return; }
   const ent = miniWorld.men.find((m) => m.unitId === cardTarget.unitId);
   if (!ent) { box.hidden = true; return; }
   box.hidden = false;
@@ -926,16 +1037,16 @@ function selectMiniNode(node) {
   if (!miniWorld) return;
   infoToken++;
   miniWorld.selectNode(node.id);
-  miniWorld.selectMan(null);
-  selectedManUnitId = null;
+  // 다중 선택 중 노드를 탭하면 선택을 유지한 채 그 노드로 일괄 채집 지시할 수 있게 한다
+  if (!miniWorld.getSelectedUnits || miniWorld.getSelectedUnits().length <= 1) { miniWorld.selectMan(null); selectedManUnitId = null; }
   miniWorld.setMarker(null);
   const [la, lo] = miniWorld.field.toLatLng(node.lx, node.lz);
   cardTarget = { type: 'node', node, lat: la, lng: lo };
   $('#infoCard').hidden = false;
   $('#infoKicker').textContent = '채집 자원 노드';
-  $('#infoTitle').textContent = `${RES_KO[node.res] || node.res} · ${node.kindKo}`;
+  $('#infoTitle').textContent = `${RES_KO[node.res] || node.res}`;
   $('#infoLatLng').textContent = formatLatLng(la, lo);
-  fillRows({ continent: '—', subregion: '—', country: '—', biome: miniWorld.field.biomeAt(node.lx, node.lz) });
+  { const terr = zoneInfoAt(la, lo); fillRowsFromTerritory(terr, miniWorld.field.biomeAt(node.lx, node.lz)); }
   const travel = Math.round((Math.hypot(node.x, node.z) / 2.1) * 10) / 10;
   const total = Math.round((travel * 2 + node.gatherSec) * 10) / 10;
   const bonus = node.gatherSec;
@@ -948,9 +1059,10 @@ function selectMiniNode(node) {
   $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true;
   const btnG = $('#btnGather');
   btnG.hidden = false;
-  btnG.textContent = '이 자원 채집 지시';
+  const selN = miniWorld.getSelectedUnits ? miniWorld.getSelectedUnits().length : 0;
+  btnG.textContent = selN > 1 ? `선택된 인간 ${selN}명 모두 채집 지시` : '이 자원 채집 지시';
   $('#infoActions').hidden = false;
-  $('#infoFoot').textContent = '지시한 졸라맨이 이 노드까지 걸어가 채집하고, 자원을 들고 기지(창고)로 돌아와 납품해야 창고에 적재됩니다.';
+  $('#infoFoot').textContent = '지시한 인간이 이 노드까지 걸어가 채집하고, 자원을 들고 기지(창고)로 돌아와 납품해야 창고에 적재됩니다.';
   syncJoystickUi();
 }
 
@@ -958,16 +1070,27 @@ async function assignGatherFromNode() {
   if (!cardTarget || cardTarget.type !== 'node' || !miniWorld || !gameState) return;
   const node = cardTarget.node;
   const tcode = miniWorld.getState().territory;
-  if (!tcode) { showToast('채집할 영토가 없습니다.', 'err'); return; }
+  if (!tcode) { showToast('채집할 구역이 없습니다.', 'err'); return; }
   const stick = gameState.myUnits.filter((u) => u.kind === 'stickman' && u.tcode === tcode);
-  if (!stick.length) { showToast('이 영토에 채집을 지시할 졸라맨이 없습니다.', 'err'); return; }
-  let unit = stick.find((u) => u.id === miniWorld.selectedUnit) || stick.find((u) => !u.gather) || stick[0];
-  const r = await apiPost('/api/ed/gather', { unitId: unit.id, nodeId: node.id });
-  if (!r.ok) { showToast(r.error || '채집 지시 실패', 'err'); return; }
-  showToast(`⛏️ ${unit.name} → ${RES_KO[node.res]} ${node.kindKo} 채집 출발 (왕복 ${r.trip.total}초 · 1회 ${node.amount})`, 'ok', 3000);
+  if (!stick.length) { showToast('이 구역에 채집을 지시할 인간이 없습니다.', 'err'); return; }
+  // v2.2.0 — 다중 선택 상태면 선택된 인간 전원에게 채집 지시
+  const selectedIds = miniWorld.getSelectedUnits ? miniWorld.getSelectedUnits() : [];
+  let targets = stick.filter((u) => selectedIds.includes(u.id));
+  if (!targets.length) targets = [stick.find((u) => !u.gather) || stick[0]];
+  let okCount = 0, lastErr = '';
+  for (const unit of targets) {
+    const r = await apiPost('/api/ed/gather', { unitId: unit.id, nodeId: node.id });
+    if (r.ok) okCount++; else lastErr = r.error || '채집 지시 실패';
+  }
+  if (!okCount) { showToast(lastErr || '채집 지시 실패', 'err'); return; }
+  showToast(`⛏️ ${okCount}명 → ${RES_KO[node.res]} 채집 출발 (1회 ${node.amount})`, 'ok', 2600);
   await refreshState();
-  const m = miniWorld && miniWorld.men.find((x) => x.unitId === unit.id);
-  if (m) selectMiniMan(m);
+  if (targets.length === 1) {
+    const m = miniWorld && miniWorld.men.find((x) => x.unitId === targets[0].id);
+    if (m) selectMiniMan(m);
+  } else {
+    applyMultiSelection(miniWorld.getSelectedUnits());
+  }
 }
 
 function clearSelection() {
@@ -976,7 +1099,7 @@ function clearSelection() {
   selectedGlobeMan = null;
   if (globe) globe.selectMan(null);
   if (miniWorld) { miniWorld.selectMan(null); miniWorld.selectNode(null); miniWorld.setMarker(null); }
-  if (regionWorld) regionWorld.setMarker(null);
+  if (regionWorld) { regionWorld.setMarker(null); if (regionWorld.selectMan) regionWorld.selectMan(null); }
   selectedManUnitId = null;
   $('#infoCard').hidden = true;
   $('#statusBox').hidden = true;
@@ -1006,7 +1129,7 @@ $('#btnAttack').addEventListener('click', () => {
 async function claimTerritory(code) {
   if (!gameState) return;
   const own = gameState.myUnits.filter((u) => u.kind === 'stickman' && u.tcode && u.tcode !== '__moving__' && gameState.territories.some((t) => t.code === u.tcode && t.mine));
-  if (!own.length) { showToast('파견할 졸라맨이 없습니다. [생산] 탭에서 졸라맨을 훈련하세요.', 'err'); return; }
+  if (!own.length) { showToast('파견할 인간이 없습니다. [생산] 탭에서 인간을 훈련하세요.', 'err'); return; }
   let lastErr = '';
   for (const u of own) {
     const r = await apiPost('/api/ed/move', { kind: 'claim', from: u.tcode, to: code, unitIds: [u.id] });
@@ -1035,8 +1158,10 @@ function updateHud() {
   bar.hidden = false;
   const items = meta.resources.map((r) => {
     const v = Math.floor(me.res[r.key] || 0);
+    const pct = Math.max(0, Math.min(100, (v / Math.max(1, me.cap)) * 100));
     const full = v >= me.cap - 0.5;
-    return `<div class="res-chip${full ? ' full' : ''}" data-res="${r.key}" data-testid="res-${r.key}"><span>${RES_SHORT[r.key] || r.ko}</span><b>${v}</b></div>`;
+    const has = v > 0;
+    return `<div class="res-chip${full ? ' full' : ''}${has ? ' has' : ' zero'}" data-res="${r.key}" data-testid="res-${r.key}">${resIcon(r.key)}<span class="rname">${RES_SHORT[r.key] || r.ko}</span><b>${v}</b><i class="rbar"><em style="width:${pct.toFixed(1)}%"></em></i></div>`;
   }).join('');
   const now = new Date();
   const kst = now.toLocaleTimeString('ko-KR', { hour12: false, timeZone: 'Asia/Seoul' });
@@ -1057,12 +1182,12 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.1 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.2 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
-    '연속 두 번 터치하면 2차 확대(새로 빚은 지역 클레이 월드)로 쑥 들어갑니다',
-    '연속 두 번 터치하면 3차 확대(초근접 미니어처 월드) · 드래그로 둘러보기',
-    '졸라맨 탭 → 조이스틱 이동 · 자원 노드 탭 → 채집 지시(왕복 후 납품) · 바다는 수영(체력 소모)'
+    '한 손가락(좌클릭) 드론 이동 · 두 손가락(우클릭/Shift) 회전 · 핀치/휠 확대 · 연속 두 번 터치 → 2차',
+    '한 손가락 드론 이동 · 두 손가락 회전/확대 · 길게 눌러 드래그 다중 선택 · 연속 두 번 터치 → 3차',
+    '인간 탭/길게 눌러 박스 선택 → 조이스틱 이동 · 한 손가락 드론 이동 · 두 손가락 회전/확대 · 노드 탭 → 채집 지시'
   ];
   $('#hint').textContent = hints[stage];
   const rot = isAutoRotate();
@@ -1096,8 +1221,14 @@ function showToast(msg, kind = '', ms = 2400) {
 // ===========================================================================
 const joyEl = $('#joystick'), joyKnob = $('#joyKnob');
 let joyActive = false, joyId = null;
+function controlWorld() {
+  if (stage === 3 && miniWorld) return miniWorld;
+  if (stage === 2 && regionWorld) return regionWorld;
+  return null;
+}
 function syncJoystickUi() {
-  const sel = miniWorld && stage === 3 ? miniWorld.men.find((m) => m.unitId === miniWorld.selectedUnit && m.isOwn && !m.deco) : null;
+  const w = controlWorld();
+  const sel = w && w.getControl ? w.getControl() : null;
   const show = !!sel && !busy;
   joyEl.hidden = !show;
   if (!show) { if (joyActive) clearJoystick(); $('#staminaWrap').hidden = true; }
@@ -1113,26 +1244,31 @@ function joyVec(e) {
   return { dx, dy, nx: dx / max, ny: dy / max };
 }
 joyEl.addEventListener('pointerdown', (e) => {
-  if (joyEl.hidden || !miniWorld) return;
+  if (joyEl.hidden) return;
+  const w = controlWorld();
+  if (!w) return;
   e.preventDefault(); e.stopPropagation();
   joyActive = true; joyId = e.pointerId;
   try { joyEl.setPointerCapture(e.pointerId); } catch (_) {}
   const v = joyVec(e);
   joyKnob.style.transform = `translate(${v.dx}px, ${v.dy}px)`;
-  miniWorld.setInput(v.nx, v.ny);
+  w.setInput(v.nx, v.ny);
 });
 joyEl.addEventListener('pointermove', (e) => {
-  if (!joyActive || e.pointerId !== joyId || !miniWorld) return;
+  if (!joyActive || e.pointerId !== joyId) return;
+  const w = controlWorld();
+  if (!w) return;
   e.preventDefault(); e.stopPropagation();
   const v = joyVec(e);
   joyKnob.style.transform = `translate(${v.dx}px, ${v.dy}px)`;
-  miniWorld.setInput(v.nx, v.ny);
+  w.setInput(v.nx, v.ny);
 });
 function joyEnd(e) {
   if (!joyActive || e.pointerId !== joyId) return;
   joyActive = false; joyId = null;
   joyKnob.style.transform = 'translate(0px, 0px)';
-  if (miniWorld) miniWorld.clearInput();
+  const w = controlWorld();
+  if (w) w.clearInput();
   schedulePosSync(true);
 }
 joyEl.addEventListener('pointerup', joyEnd);
@@ -1141,29 +1277,28 @@ joyEl.addEventListener('lostpointercapture', joyEnd);
 function clearJoystick() {
   joyActive = false; joyId = null;
   joyKnob.style.transform = 'translate(0px, 0px)';
-  if (miniWorld) miniWorld.clearInput();
+  const w = controlWorld();
+  if (w) w.clearInput();
 }
 function updateStaminaUi() {
   const wrap = $('#staminaWrap');
-  if (!miniWorld || stage !== 3) { wrap.hidden = true; return; }
-  const c = miniWorld.getControl();
+  const w = controlWorld();
+  if (!w) { wrap.hidden = true; return; }
+  const c = w.getControl ? w.getControl() : null;
   if (!c) { wrap.hidden = true; return; }
   if (!c.swimming && c.stamina >= 99) { wrap.hidden = true; return; }
   wrap.hidden = false;
   wrap.classList.toggle('low', c.stamina < 35);
   $('#staminaLabel').textContent = c.swimming ? `수영 체력 ${c.stamina}%` : `체력 회복 ${c.stamina}%`;
   $('#staminaBar').style.width = c.stamina + '%';
-  const st = miniWorld.men.find((m) => m.unitId === c.unitId);
-  if (st) st.stamina = c.stamina;
 }
 
-// 위치 서버 동기화 (조이스틱 이동/걷기)
+// 위치 서버 동기화 (조이스틱 이동/걷기) — 2차·3차 월드 공통
 let posSyncAcc = 0, posLast = '';
 function schedulePosSync(force = false) {
-  if (!miniWorld || !token || !miniWorld.selectedUnit) return;
-  const sel = miniWorld.men.find((m) => m.unitId === miniWorld.selectedUnit && m.isOwn);
-  if (!sel) return;
-  const srv = miniWorld.unitLocalToServer(sel.unitId);
+  const w = controlWorld();
+  if (!w || !token || !w.selectedUnit) return;
+  const srv = w.unitLocalToServer ? w.unitLocalToServer(w.selectedUnit) : null;
   if (!srv) return;
   const key = `${srv.unitId}:${srv.x}:${srv.z}:${srv.heading}`;
   if (!force && key === posLast) return;
@@ -1171,18 +1306,20 @@ function schedulePosSync(force = false) {
   apiPost('/api/ed/position', srv).catch(() => {});
 }
 function positionSyncTick(dt) {
-  if (stage !== 3 || !miniWorld) return;
+  if (stage < 2) return;
+  const w = controlWorld();
+  if (!w) return;
   posSyncAcc += dt;
-  const c = miniWorld.getControl();
+  const c = w.getControl ? w.getControl() : null;
   if (c && (c.walking || c.swimming) && posSyncAcc > 0.7) { posSyncAcc = 0; schedulePosSync(); }
-  else if (posSyncAcc > 3) posSyncAcc = 0;
+  else if (posSyncAcc > 3) { posSyncAcc = 0; schedulePosSync(); }
 }
 
 // ===========================================================================
 // 메뉴 시트 (캐릭터 / 건물 / 생산 / 연구 / 군사 / 지도)
 // ===========================================================================
 const TABS = [
-  { id: 'char', ko: '캐릭터' }, { id: 'build', ko: '건물' }, { id: 'craft', ko: '생산' },
+  { id: 'char', ko: '인간' }, { id: 'build', ko: '건물' }, { id: 'craft', ko: '생산' },
   { id: 'research', ko: '연구' }, { id: 'military', ko: '군사' }, { id: 'map', ko: '지도' }
 ];
 function openSheet(tab) {
@@ -1216,6 +1353,10 @@ function ownTerritories() {
 function costHtml(cost) {
   return Object.entries(cost || {}).map(([k, v]) => `${RES_SHORT[k] || k} ${v}`).join(' · ');
 }
+function subTabs(kind, defs) {
+  const cur = ui.sub[kind];
+  return `<div class="subtabs" data-sub-kind="${kind}" data-testid="subtabs-${kind}">${defs.map(([id, ko]) => `<button type="button" class="subtab ${cur === id ? 'active' : ''}" data-sub="${kind}" data-sub-val="${id}" data-testid="sub-${kind}-${id}">${ko}</button>`).join('')}</div>`;
+}
 function canAffordMe(cost) {
   if (!gameState) return false;
   return Object.entries(cost || {}).every(([k, v]) => (gameState.me.res[k] || 0) + 1e-6 >= v);
@@ -1241,8 +1382,8 @@ function renderCharTab() {
   const slots = [['weapon', '무기'], ['armor', '방어구'], ['helmet', '헬멧'], ['acc', '보조']];
   const inv = st.me.inventory || {};
   const roleOpts = meta.roles.map((r) => `<option value="${r.key}">${r.ko}</option>`).join('');
-  let html = `<div class="grp-title">내 졸라맨 ${units.length}명 · 유닛 한도 ${st.me.unitCap.used}/${st.me.unitCap.cap}</div>`;
-  if (!units.length) html += `<div class="empty">아직 졸라맨이 없습니다. [생산] 탭에서 훈련하세요.</div>`;
+  let html = `<div class="grp-title">내 인간 ${units.length}명 · 유닛 한도 ${st.me.unitCap.used}/${st.me.unitCap.cap}</div>`;
+  if (!units.length) html += `<div class="empty">아직 인간이 없습니다. [생산] 탭에서 훈련하세요.</div>`;
   for (const u of units) {
     const eq = u.equip || {};
     let eqHtml = '';
@@ -1254,7 +1395,7 @@ function renderCharTab() {
     const uTerr = st.territories.find((t) => t.code === u.tcode);
     const uNodes = uTerr ? (uTerr.nodes || []) : [];
     const gCur = u.gather ? u.gather.nodeId : '';
-    const gOpts = `<option value="">채집 안 함</option>` + uNodes.map((n) => `<option value="${n.id}" ${gCur === n.id ? 'selected' : ''}>${RES_KO[n.res] || n.res} · ${n.kindKo} (${n.amount}/회)</option>`).join('');
+    const gOpts = `<option value="">채집 안 함</option>` + uNodes.map((n) => `<option value="${n.id}" ${gCur === n.id ? 'selected' : ''}>${RES_KO[n.res] || n.res} (${n.amount}/회)</option>`).join('');
     const gText = u.gather ? ` · ${u.gather.phase === 'to_node' ? '이동 중' : u.gather.phase === 'gather' ? '채집 중' : '운반 중'} (${RES_KO[u.gather.res] || u.gather.res}, 납품 ${u.gather.trips}회)` : '';
     html += `<div class="item-card" data-unit-card="${u.id}">
       <div class="item-head"><span class="item-name">${u.name} <span class="item-sub">#${u.id}</span></span><span class="tag">${terrName(u.tcode)}</span></div>
@@ -1290,27 +1431,32 @@ function renderBuildTab() {
   const terr = st.territories.find((t) => t.code === sel) || own[0];
   const done = doneBuildingSet();
   const blds = st.buildings.filter((b) => b.tcode === terr.code);
-  let html = `<div class="bar-line"><span class="item-sub">건설할 영토</span><select class="mini-select" data-act="build-terr" data-testid="build-terr">${own.map((t) => `<option value="${t.code}" ${t.code === terr.code ? 'selected' : ''}>${t.name}</option>`).join('')}</select><span class="tag">${terr.biomeKo} · 내 영토</span></div>`;
-  html += `<div class="grp-title">${terr.name} 건물 ${blds.length}개</div>`;
+  let html = `<div class="bar-line"><span class="item-sub">건설할 구역</span><select class="mini-select" data-act="build-terr" data-testid="build-terr">${own.map((t) => `<option value="${t.code}" ${t.code === terr.code ? 'selected' : ''}>${t.name}</option>`).join('')}</select><span class="tag">${terr.biomeKo}</span></div>`;
+  const building = blds.filter((b) => b.status === 'building');
+  const doneB = blds.filter((b) => b.status === 'done');
+  html += `<div class="grp-title">진행 중 공사 ${building.length} · 완공 ${doneB.length}</div>`;
   if (!blds.length) html += `<div class="empty">아직 건물이 없습니다. 아래에서 첫 건물을 지어보세요.</div>`;
-  for (const b of blds) {
+  for (const b of building) {
     const info = meta.buildings.find((x) => x.id === b.type);
-    const pct = b.status === 'building' ? Math.max(0, Math.min(100, Math.round((1 - b.remain / Math.max(0.01, b.total)) * 100))) : 100;
-    html += `<div class="list-row" data-bld="${b.type}"><div class="grow"><div class="name">${info ? info.ko : b.type}</div><div class="sub">${info ? info.desc : ''}</div>${b.status === 'building' ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}</div><span class="tag ${b.status === 'done' ? 'ok' : 'warn'}">${b.status === 'done' ? '완공' : `공사 중 ${pct}% · ${fmtSec(b.remain)}`}</span></div>`;
+    const pct = Math.max(0, Math.min(100, Math.round((1 - b.remain / Math.max(0.01, b.total)) * 100)));
+    html += `<div class="list-row" data-bld="${b.type}"><div class="grow"><div class="name">${info ? info.ko : b.type}</div><div class="sub">${info ? info.desc : ''}</div><div class="progress"><i style="width:${pct}%"></i></div></div><span class="tag warn">공사 중 ${pct}% · ${fmtSec(b.remain)}</span></div>`;
   }
+  html += subTabs('build', [['1', '기초 T1'], ['2', '중급 T2'], ['3', '고급 T3']]);
+  const tier = Number(ui.sub.build) || 1;
   const tiers = [[1, '기초 건물 (45초~1분 30초)'], [2, '중급 건물 (2분~4분 · 작업장 필요)'], [3, '고급 건물 (5분~8분 · 연구소 필요)']];
-  for (const [tier, title] of tiers) {
+  for (const [tierN, title] of tiers) {
+    if (tierN !== tier) continue;
     html += `<div class="grp-title">${title}</div><div class="card-grid">`;
-    for (const b of meta.buildings.filter((x) => x.tier === tier)) {
+    for (const b of meta.buildings.filter((x) => x.tier === tierN)) {
       const reqOk = !b.req || done.has(b.req);
       const afford = canAffordMe(b.cost);
       const hasIt = blds.some((x) => x.type === b.id);
       const btn = !reqOk ? `<button class="mini-btn" disabled>${meta.buildings.find((x) => x.id === b.req).ko} 필요</button>`
-        : `<button class="mini-btn primary" data-act="build" data-type="${b.id}" data-tcode="${terr.code}" data-testid="build-${b.id}" ${afford ? '' : 'disabled'}>${hasIt ? '추가 건설' : '건설'}</button>`;
+        : `<button class="mini-btn primary" data-act="build" data-type="${b.id}" data-tcode="${terr.code}" data-testid="build-${b.id}" ${afford ? '' : 'disabled'}>${hasIt ? '추가 건설 · 위치 골라 짓기' : '위치 골라 짓기'}</button>`;
       html += `<div class="item-card ${reqOk ? '' : 'locked'}" data-building="${b.id}">
         <div class="item-head"><span class="item-name">${b.ko}</span><span class="tag">${fmtSec(b.sec)}${b.def ? ` · 방어 +${b.def}` : ''}</span></div>
         <div class="item-desc">${b.desc}</div>
-        <div class="item-cost">비용: <b>${costHtml(b.cost)}</b></div>
+        <div class="item-cost">${costChips(b.cost)}</div>
         <div class="item-actions">${btn}</div>
       </div>`;
     }
@@ -1346,23 +1492,26 @@ function renderCraftTab() {
     const owned = inv[item.id] || 0;
     const stats = item.cat === 'personal'
       ? (item.slot === 'weapon' ? `공격 ${item.attack} · 사거리 ${item.range}` : `방어 +${item.defense}`)
-      : (item.id === 'stickman' ? `기본 졸라맨 · 유닛 한도 ${st.me.unitCap.used}/${st.me.unitCap.cap}` : `공격 ${item.attack} · 사거리 ${item.range} · 방어 ${item.defense} · 속도 ${item.speed}`);
+      : (item.id === 'stickman' ? `기본 인간 · 유닛 한도 ${st.me.unitCap.used}/${st.me.unitCap.cap}` : `공격 ${item.attack} · 사거리 ${item.range} · 방어 ${item.defense} · 속도 ${item.speed}`);
     const lock = !reqOk ? `${reqBuilding ? reqBuilding.ko : item.req} 필요` : !techOk ? `${meta.research.find((r) => r.id === item.tech).ko} 연구 필요` : '';
     const btn = lock ? `<button class="mini-btn" disabled>${lock}</button>`
       : `<button class="mini-btn primary" data-act="craft" data-item="${item.id}" data-testid="craft-${item.id}" ${afford ? '' : 'disabled'}>제작 ${fmtSec(item.sec)}</button>`;
     return `<div class="item-card ${lock ? 'locked' : ''}" data-item="${item.id}">
       <div class="item-head"><span class="item-name">${item.ko}${owned ? ` <span class="item-sub">보유 ${owned}</span>` : ''}</span><span class="tag">${stats}</span></div>
       <div class="item-desc">${item.desc}${item.upkeep && Object.keys(item.upkeep).length ? ` · 유지비 ${costHtml(item.upkeep)}/분` : ''}</div>
-      <div class="item-cost">비용: <b>${costHtml(item.cost)}</b></div>
+      <div class="item-cost">${costChips(item.cost)}</div>
       <div class="item-actions">${btn}</div>
     </div>`;
   }
-  html += `<div class="grp-title">졸라맨 훈련</div><div class="card-grid">${card(meta.stickman)}</div>`;
-  html += `<p class="item-desc">제작은 대기열에 최대 5개까지 쌓이며, 앞 품목부터 순서대로 천천히 완성됩니다(무기·장비 35초~3분 20초).</p>`;
+  const curCat = ui.sub.craft || 'personal';
+  html += subTabs('craft', [['personal', '개인'], ['ground', '지상'], ['naval', '해상'], ['air', '항공']]);
+  if (curCat === 'personal') html += `<div class="grp-title">인간 훈련</div><div class="card-grid">${card(meta.stickman)}</div>`;
   const groups = [['personal', '개인 장비 · 무기 13종 (무기 제작소 / 장비 제작소)'], ['ground', '지상 장비 6종'], ['naval', '해상 장비 5종 (항구)'], ['air', '항공 장비 4종 (공항)']];
   for (const [cat, title] of groups) {
+    if (cat !== curCat) continue;
     html += `<div class="grp-title">${title}</div><div class="card-grid">${meta.equipment.filter((e) => e.cat === cat).map((e) => card(e)).join('')}</div>`;
   }
+  html += `<p class="item-desc">제작은 대기열에 최대 5개까지 쌓이며, 앞 품목부터 순서대로 천천히 완성됩니다.</p>`;
   return html;
 }
 
@@ -1377,8 +1526,11 @@ function renderResearchTab() {
     const pct = Math.round((1 - rq.remain / rq.total) * 100);
     html += `<div class="list-row"><div class="grow"><div class="name">연구 중: ${info.ko}</div><div class="progress"><i style="width:${pct}%"></i></div><div class="sub">남은 시간 ${Math.ceil(rq.remain)}초</div></div><span class="tag warn">연구 중</span></div>`;
   } else html += `<div class="empty">진행 중인 연구가 없습니다. 연구소를 지으면 기술을 연구할 수 있습니다.</div>`;
+  html += subTabs('research', [['1', '기초 T1'], ['2', '중급 T2'], ['3', '고급 T3']]);
+  const curTier = Number(ui.sub.research) || 1;
   const tiers = [[1, 'T1 기초 기술 (연구소)'], [2, 'T2 중급 기술 (연구소)'], [3, 'T3 고급 기술 (고급 연구 시설)']];
   for (const [tier, title] of tiers) {
+    if (tier !== curTier) continue;
     html += `<div class="grp-title">${title}</div><div class="card-grid">`;
     for (const r of meta.research.filter((x) => x.tier === tier)) {
       const lv = levels[r.id] || 0;
@@ -1391,7 +1543,7 @@ function renderResearchTab() {
       html += `<div class="item-card ${lv >= 1 || !hasB ? 'locked' : ''}" data-tech="${r.id}">
         <div class="item-head"><span class="item-name">${r.ko}</span><span class="tag">${lv >= 1 ? 'Lv.' + lv : 'T' + r.tier}</span></div>
         <div class="item-desc">${r.desc}</div>
-        <div class="item-cost">비용: <b>${costHtml(r.cost)}</b></div>
+        <div class="item-cost">${costChips(r.cost)}</div>
         <div class="item-actions">${btn}</div>
       </div>`;
     }
@@ -1408,15 +1560,34 @@ function renderMilitaryTab() {
   const fromT = st.territories.find((t) => t.code === from);
   const units = fromT.units.filter((u) => u.mine);
   const targets = st.territories.filter((t) => t.code !== from);
-  const target = ui.milTarget && targets.some((t) => t.code === ui.milTarget) ? ui.milTarget : (targets.find((t) => !t.owner) || targets[0]).code;
-  const tt = st.territories.find((t) => t.code === target);
+  const onlineSet = new Set(st.online || []);
+  // v2.2.0 — 실제 국가명 대신 "참가 플레이어 기준"으로 대상을 묶는다: 온라인 플레이어 → 내 구역 → 인접 빈 구역 → 그 외
+  const onlineT = targets.filter((t) => t.owner && onlineSet.has(t.owner.pid));
+  const mineT = targets.filter((t) => t.mine);
+  const adjEmpty = targets.filter((t) => !t.owner && (fromT.neighbors || []).includes(t.code));
+  const used = new Set([...onlineT, ...mineT, ...adjEmpty].map((t) => t.code));
+  const restT = targets.filter((t) => !used.has(t.code));
+  const allOrdered = [...onlineT, ...mineT, ...adjEmpty, ...restT];
+  const target = ui.milTarget && allOrdered.some((t) => t.code === ui.milTarget) ? ui.milTarget
+    : (onlineT[0] || mineT[0] || adjEmpty[0] || restT[0] || targets[0] || { code: '' }).code;
+  const tt = st.territories.find((t) => t.code === target) || targets[0];
   const moving = st.movements.filter((m) => m.status === 'moving');
-  let html = `<div class="bar-line">
-    <span class="item-sub">출발</span><select class="mini-select" data-act="mil-from" data-testid="mil-from">${own.map((t) => `<option value="${t.code}" ${t.code === from ? 'selected' : ''}>${t.name} (유닛 ${t.units.filter((u) => u.mine).length})</option>`).join('')}</select>
-    <span class="item-sub">대상</span><select class="mini-select" data-act="mil-target" data-testid="mil-target">${targets.map((t) => `<option value="${t.code}" ${t.code === target ? 'selected' : ''}>${t.name} — ${t.owner ? t.owner.nickname + (t.owner.protected ? ' 🛡️' : '') : '비어 있음'}</option>`).join('')}</select>
+  const opt = (t) => `<option value="${t.code}" ${t.code === target ? 'selected' : ''}>${t.name} (${t.code}) — ${t.owner ? (t.owner.nickname + (t.owner.pid === st.me.pid ? ' · 나' : '') + (onlineSet.has(t.owner.pid) ? ' · 온라인' : '') + (t.owner.protected ? ' 🛡️' : '')) : '빈 구역'}</option>`;
+  const optGroup = (label, arr) => arr.length ? `<optgroup label="${label}">${arr.map(opt).join('')}</optgroup>` : '';
+  let html = `<div class="mil-note" data-testid="protect-note">🛡️ 초보자 보호: 건물 2개를 완공하기 전까지 다른 플레이어의 공격·피격으로부터 보호됩니다. 내 구역으로의 이동·귀환은 보호 중에도 바로 가능합니다.</div>
+  <div class="bar-line">
+    <span class="item-sub">출발</span><select class="mini-select" data-act="mil-from" data-testid="mil-from">${own.map((t) => `<option value="${t.code}" ${t.code === from ? 'selected' : ''}>${t.name} (인간 ${t.units.filter((u) => u.mine).length})</option>`).join('')}</select>
+  </div>
+  <div class="bar-line">
+    <span class="item-sub">대상</span><select class="mini-select" data-act="mil-target" data-testid="mil-target">
+      ${optGroup('🟢 온라인 참가 플레이어 구역', onlineT)}
+      ${optGroup('🏠 내 구역 (이동·귀환)', mineT)}
+      ${optGroup('🚩 인접 빈 구역 (바로 점령)', adjEmpty)}
+      ${optGroup('그 외 구역', restT)}
+    </select>
   </div>`;
   html += `<div class="grp-title">파견할 유닛 (${units.length})</div>`;
-  if (!units.length) html += `<div class="empty">이 영토에는 파견할 유닛이 없습니다. 졸라맨은 [생산]에서 훈련하거나 다른 영토에서 보낼 수 있습니다.</div>`;
+  if (!units.length) html += `<div class="empty">이 영토에는 파견할 유닛이 없습니다. 인간은 [생산]에서 훈련하거나 다른 영토에서 보낼 수 있습니다.</div>`;
   else {
     html += `<div class="chk-row" data-testid="mil-units">` + units.map((u) => {
       const ko = u.kind === 'stickman' ? `${u.name}${u.role !== 'idle' ? ' (' + (meta.roles.find((r) => r.key === u.role) || {}).ko + ')' : ''}` : (meta.equipment.find((e) => e.id === u.kind)?.ko || u.kind);
@@ -1429,7 +1600,7 @@ function renderMilitaryTab() {
     <button class="mini-btn primary" data-act="mil-go" data-kind="${tt.owner ? 'attack' : 'claim'}" data-testid="mil-go" ${units.length ? '' : 'disabled'}>${tt.owner ? (tt.mine ? '이동' : '공격 파견') : '점령 파견'}</button>
     ${tt.mine ? `<button class="mini-btn" data-act="mil-go" data-kind="transfer" data-testid="mil-transfer">내 영토로 이동</button>` : ''}
     <button class="mini-btn" data-act="mil-route" data-testid="mil-route">경로 확인</button>
-  </div><p class="item-sub" id="milRouteInfo" data-testid="mil-route-info">육로: 같은 대륙 3,500km 이내 · 해로: 항구+수송선/구축함/항모 · 항로: 공항+수송기/전투기/헬기. 섬·다른 대륙은 해로/항로만 가능합니다.</p>`;
+  </div><p class="item-sub" id="milRouteInfo" data-testid="mil-route-info">육로: 인접 구역(서로 맞닿은 동일 넓이 구역) · 해로: 항구+수송선/구축함/항모 · 항로: 공항+수송기/전투기/헬기. 섬·비인접 구역은 해로/항로만 가능합니다.</p>`;
   if (moving.length) {
     html += `<div class="grp-title">진행 중인 이동</div>`;
     for (const m of moving) {
@@ -1448,20 +1619,188 @@ function renderMapTab() {
   const st = gameState;
   const own = ownTerritories();
   const me = st.me;
-  let html = `<div class="grp-title">내 영토 ${own.length}개 · 전체 플레이어 ${st.players.length}명</div>`;
-  if (!own.length) html += `<div class="empty">아직 영토가 없습니다.</div>`;
-  for (const t of own) {
-    html += `<div class="list-row" data-own-terr="${t.code}"><div class="grow"><div class="name">${t.name} <span class="tag">${t.biomeKo}</span></div><div class="sub">${terrBoxHtml({ ...t, owner: null, defenseBase: t.defenseBase }).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 90)}</div></div>
-      <button class="mini-btn primary" data-act="goto-terr" data-code="${t.code}" data-testid="goto-terr-${t.code}">3차로 이동</button></div>`;
-  }
-  html += `<div class="grp-title">플레이어</div>`;
-  for (const p of st.players) {
-    const online = st.online.includes(p.pid);
-    html += `<div class="list-row"><div class="grow"><span class="terr-owner">${colorDot(p.colorHex)} <b>${p.nickname}</b>${p.pid === me.pid ? ' <span class="tag ok">나</span>' : ''}${p.protected ? ' <span class="tag">보호 중</span>' : ''}</span></div><span class="item-sub">영토 ${p.territories} · ${online ? '온라인' : '오프라인'}</span></div>`;
+  const cur = ui.sub.map || 'mine';
+  let html = subTabs('map', [['mine', `내 구역 ${own.length}`], ['players', `플레이어 ${st.players.length}`]]);
+  if (cur === 'mine') {
+    html += `<div class="grp-title">내 구역 ${own.length}개</div>`;
+    if (!own.length) html += `<div class="empty">아직 구역이 없습니다.</div>`;
+    for (const t of own) {
+      html += `<div class="list-row" data-own-terr="${t.code}"><div class="grow"><div class="name">${t.name} <span class="tag">${t.biomeKo}</span></div><div class="sub">${t.code} · ${fmtArea(t.areaKm)} · 동일 넓이 · ${t.continentKo}</div></div>
+        <button class="mini-btn primary" data-act="goto-terr" data-code="${t.code}" data-testid="goto-terr-${t.code}">3차로 이동</button></div>`;
+    }
+    html += `<p class="item-desc" style="margin-top:8px">지구본에서 빈 구역은 은은한 격자로, 내 구역은 내 색상의 국경선(영향력 외곽선)으로 표시됩니다. 구역을 탭해 정보를 확인하고 더블 탭으로 1차→2차→3차로 들어가세요.</p>`;
+  } else {
+    html += `<div class="grp-title">참가 플레이어 ${st.players.length}명</div>`;
+    const sorted = [...st.players].sort((a, b) => (b.territories || 0) - (a.territories || 0));
+    sorted.forEach((p, i) => {
+      const online = st.online.includes(p.pid);
+      html += `<div class="list-row"><div class="grow"><span class="terr-owner">${colorDot(p.colorHex)} <b>#${i + 1} ${p.nickname}</b>${p.pid === me.pid ? ' <span class="tag ok">나</span>' : ''}${p.protected ? ' <span class="tag" title="초보자 보호: 건물 2개 완공 전까지 공격·피격 보호">🛡️ 보호 중</span>' : ''}</span></div><span class="item-sub">구역 ${p.territories} · ${online ? '온라인' : '오프라인'}</span></div>`;
+    });
   }
   html += `<div class="grp-title">월드 소식</div>` + st.events.slice(0, 10).map((e) => `<div class="list-row"><div class="grow sub">${e.text}</div></div>`).join('');
-  html += `<p class="item-desc" style="margin-top:8px">지구본에서 영토 경계(흰 선)와 소유자 색상이 표시됩니다. 영토를 탭해 정보를 확인하고 더블 탭으로 1차→2차→3차로 들어가세요.</p>`;
   return html;
+}
+
+// ===========================================================================
+// v2.2.0 — 건물 위치 지정 건설 · 기존 건물 위치 이동 (3차 월드 배치 모드)
+// ===========================================================================
+function placeEls() { return { bar: $('#placeBar'), text: $('#placeText'), cancel: $('#placeCancel') }; }
+function exitPlacement() {
+  placeMode = null;
+  const { bar } = placeEls();
+  if (bar) bar.hidden = true;
+  if (miniWorld && miniWorld.setGhost) miniWorld.setGhost(null);
+}
+async function startPlacement(type, tcode) {
+  const own = ownTerritories();
+  let terr = own.find((t) => t.code === tcode) || own[0];
+  if (!terr) { showToast('건설할 내 구역이 없습니다.', 'err'); return; }
+  closeSheet();
+  clearSelection();
+  if (!(stage === 3 && activeKind === 'mini') || !miniWorld || miniWorld.anchorCode !== terr.code) {
+    await goToStage(3, { lat: terr.lat, lng: terr.lng, via: 'button', reanchor: true, noSnap: true, tapPoint: centerPoint() });
+  }
+  if (!miniWorld) return;
+  placeMode = { mode: 'build', type, buildingId: null, tcode: terr.code };
+  const { bar, text } = placeEls();
+  text.textContent = `${meta.buildings.find((x) => x.id === type).ko} · 원하는 땅을 탭해 배치 (바다·건물·자원과 겹치면 빨간색)`;
+  bar.hidden = false;
+  const c = miniWorld.localOfUnit ? miniWorld.localOfUnit(0, 0, terr.lat, terr.lng) : { x: 0, z: 0 };
+  miniWorld.setGhost({ type, lx: c.x, lz: c.z, ok: false });
+}
+async function startMovePlacement(buildingId) {
+  if (!gameState || !miniWorld) return;
+  const terr = gameState.territories.find((t) => t.mine && t.buildings.some((b) => b.id === buildingId));
+  if (!terr) { showToast('내 구역의 건물만 옮길 수 있습니다.', 'err'); return; }
+  const b = terr.buildings.find((x) => x.id === buildingId);
+  placeMode = { mode: 'move', type: b.type, buildingId, tcode: terr.code };
+  const { bar, text } = placeEls();
+  text.textContent = `${meta.buildings.find((x) => x.id === b.type).ko} 위치 이동 · 새 위치를 탭하세요 (취소 가능)`;
+  bar.hidden = false;
+  clearSelection();
+  const c = miniWorld.localOfUnit ? miniWorld.localOfUnit(b.x, b.z, terr.lat, terr.lng) : { x: 0, z: 0 };
+  miniWorld.setGhost({ type: b.type, lx: c.x, lz: c.z, ok: true, move: true });
+}
+function placementCheck(lx, lz) {
+  if (!placeMode || !miniWorld || !gameState) return { ok: false, reason: '배치 모드가 아닙니다' };
+  const terr = gameState.territories.find((t) => t.code === placeMode.tcode);
+  if (!terr) return { ok: false, reason: '구역을 찾을 수 없습니다' };
+  if (miniWorld.field.isWater(lx, lz)) return { ok: false, reason: '바다 위에는 지을 수 없습니다. 다른 건물이나 자원과 겹치지 않는 땅을 골라 주세요' };
+  const [la, lo] = miniWorld.field.toLatLng(lx, lz);
+  const [ux, uz] = miniWorld.localToUnit(lx, lz, terr.lat, terr.lng);
+  if (territoryCodeAt(la, lo) !== terr.code) return { ok: false, reason: '구역 경계 밖입니다. 다른 건물이나 자원과 겹치지 않는 땅을 골라 주세요' };
+  if (Math.hypot(ux, uz) > 15.2) return { ok: false, reason: '구역 중심 반경 밖입니다. 다른 건물이나 자원과 겹치지 않는 땅을 골라 주세요' };
+  for (const b of terr.buildings || []) {
+    if (placeMode.mode === 'move' && b.id === placeMode.buildingId) continue;
+    if (Math.hypot((b.x || 0) - ux, (b.z || 0) - uz) < 2.6) return { ok: false, reason: '다른 건물이나 자원과 겹치지 않는 땅을 골라 주세요', ux, uz, la, lo };
+  }
+  for (const n of terr.nodes || []) {
+    if (Math.hypot(n.x - ux, n.z - uz) < 2.4) return { ok: false, reason: '다른 건물이나 자원과 겹치지 않는 땅을 골라 주세요', ux, uz, la, lo };
+  }
+  return { ok: true, ux: Math.round(ux * 100) / 100, uz: Math.round(uz * 100) / 100, la, lo };
+}
+function updateGhostAt(x, y) {
+  if (!placeMode || !miniWorld || activeKind !== 'mini') return;
+  const hit = miniWorld.pickGroundOnly ? miniWorld.pickGroundOnly(x, y) : null;
+  if (!hit) return;
+  const chk = placementCheck(hit.x, hit.z);
+  miniWorld.setGhost({ type: placeMode.type, lx: hit.x, lz: hit.z, ok: chk.ok });
+}
+async function handlePlacementTap(x, y) {
+  if (!placeMode || !miniWorld) return;
+  const hit = miniWorld.pickGroundOnly(x, y);
+  if (!hit) { showToast('땅을 탭해 주세요.', '', 1600); return; }
+  const chk = placementCheck(hit.x, hit.z);
+  miniWorld.setGhost({ type: placeMode.type, lx: hit.x, lz: hit.z, ok: chk.ok });
+  if (!chk.ok) { showToast(chk.reason || '다른 건물이나 자원과 겹치지 않는 땅을 골라 주세요', 'err', 2600); return; }
+  const pm = { ...placeMode };
+  if (pm.mode === 'build') {
+    const r = await apiPost('/api/ed/build', { tcode: pm.tcode, type: pm.type, x: chk.ux, z: chk.uz });
+    if (!r.ok) { showToast(r.error || '건설 실패', 'err', 2800); return; }
+    showToast(`🏗️ ${meta.buildings.find((z) => z.id === pm.type).ko} 공사 시작 — ${fmtSec(r.building.remain)}`, 'ok', 2400);
+  } else {
+    const r = await apiPost('/api/ed/building/move', { id: pm.buildingId, x: chk.ux, z: chk.uz });
+    if (!r.ok) { showToast(r.error || '위치 이동 실패', 'err', 2800); return; }
+    showToast('건물 위치를 옮겼습니다.', 'ok', 1800);
+  }
+  exitPlacement();
+  await refreshState();
+}
+function selectBuildingInfo(entry) {
+  if (!miniWorld || !gameState) return;
+  infoToken++;
+  cardTarget = { type: 'building', buildingId: entry.id, lat: entry.b?.lat || 0, lng: entry.b?.lng || 0 };
+  const b = entry.b || {};
+  const info = meta ? meta.buildings.find((x) => x.id === b.type) : null;
+  const scr = miniWorld.getState().men ? null : null;
+  $('#infoCard').hidden = false;
+  $('#infoKicker').textContent = '건물';
+  $('#infoTitle').textContent = info ? info.ko : b.type;
+  $('#infoLatLng').textContent = `구역 ${miniWorld.anchorCode || ''}`;
+  const terr = gameState.territories.find((t) => t.code === (miniWorld.anchorCode || ''));
+  if (terr) fillRowsFromTerritory(terr, terr.biomeKo);
+  $('#terrBox').innerHTML = `<div class="terr-row"><span class="k">상태</span><span>${b.status === 'building' ? `공사 중 ${Math.round((1 - b.remain / Math.max(0.01, b.total)) * 100)}% · ${fmtSec(b.remain)}` : '완공'}</span></div>
+    <div class="terr-row"><span class="k">위치</span><span>${'(' + Number(b.x || 0).toFixed(1) + ', ' + Number(b.z || 0).toFixed(1) + ')'}</span></div>`;
+  $('#terrBox').hidden = false;
+  $('#statusBox').hidden = true;
+  $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
+  const bh = $('#btnHome'); if (bh) bh.hidden = true;
+  const bm = $('#btnMoveBuilding'); if (bm) bm.hidden = false;
+  $('#infoActions').hidden = false;
+  $('#infoFoot').textContent = '건물 위치 이동을 누른 뒤 원하는 땅을 탭하면 건물을 옮길 수 있습니다.';
+}
+const placeCancelBtn = document.getElementById('placeCancel');
+if (placeCancelBtn) placeCancelBtn.addEventListener('click', () => { exitPlacement(); showToast('배치를 취소했습니다.', '', 1400); });
+const btnMoveBuildingEl = document.getElementById('btnMoveBuilding');
+if (btnMoveBuildingEl) btnMoveBuildingEl.addEventListener('click', () => { if (cardTarget && cardTarget.type === 'building') startMovePlacement(cardTarget.buildingId); });
+
+// ===========================================================================
+// v2.2.0 — 롱프레스(약 350ms) + 드래그 사각형 다중 선택 / Alt·Ctrl+드래그
+// ===========================================================================
+const selBoxEl = $('#selBox');
+function activeSelectWorld() { return activeKind === 'mini' ? miniWorld : activeKind === 'region' ? regionWorld : null; }
+function drawSelBox(x, y) {
+  if (!selBox || !selBoxEl) return;
+  selBox.x1 = x; selBox.y1 = y;
+  const l = Math.min(selBox.x0, x), t = Math.min(selBox.y0, y), w = Math.abs(x - selBox.x0), h = Math.abs(y - selBox.y0);
+  selBoxEl.hidden = false;
+  selBoxEl.style.left = l + 'px'; selBoxEl.style.top = t + 'px'; selBoxEl.style.width = w + 'px'; selBoxEl.style.height = h + 'px';
+}
+function beginBoxSelect(id, x, y) {
+  if (!selBox) return;
+  selBox.active = true;
+  selBox.x0 = x; selBox.y0 = y; selBox.x1 = x; selBox.y1 = y;
+  const w = activeSelectWorld();
+  if (w && w.rig && w.rig.abortPointer) w.rig.abortPointer(id);
+  dragSelRect = null;
+  drawSelBox(x, y);
+}
+function finishBoxSelect() {
+  if (!selBox) return;
+  const sb = { ...selBox };
+  selBox = null;
+  if (selBoxEl) selBoxEl.hidden = true;
+  const w = activeSelectWorld();
+  if (!w || !sb.active) return;
+  const x0 = Math.min(sb.x0, sb.x1), x1 = Math.max(sb.x0, sb.x1), y0 = Math.min(sb.y0, sb.y1), y1 = Math.max(sb.y0, sb.y1);
+  if (x1 - x0 < 6 && y1 - y0 < 6) return;
+  const ids = w.selectInRect ? w.selectInRect(x0, y0, x1, y1) : [];
+  if (!ids.length) { showToast('선택된 내 인간이 없습니다.', '', 1600); return; }
+  applyMultiSelection(ids);
+}
+let dragSelRect = null;
+function applyMultiSelection(ids) {
+  infoToken++;
+  cardTarget = { type: 'multi', ids };
+  $('#infoCard').hidden = false;
+  $('#infoKicker').textContent = '다중 선택';
+  $('#infoTitle').textContent = `선택된 인간 ${ids.length}명`;
+  $('#infoLatLng').textContent = '—';
+  fillRows({});
+  $('#terrBox').hidden = true; $('#statusBox').hidden = true;
+  $('#infoActions').hidden = true;
+  $('#infoFoot').textContent = '조이스틱으로 선택한 인간들이 모두 함께 걷습니다. 자원 노드를 탭해 채집 지시하면 선택된 인간들이 모두 투입됩니다.';
+  syncJoystickUi();
 }
 
 // 시트 이벤트
@@ -1499,16 +1838,14 @@ $('#sheetBody').addEventListener('change', async (e) => {
   }
 });
 $('#sheetBody').addEventListener('click', async (e) => {
+  const sb = e.target.closest('[data-sub]');
+  if (sb) { ui.sub[sb.dataset.sub] = sb.dataset.subVal; renderSheet(); return; }
   const b = e.target.closest('[data-act]');
   if (!b || b.tagName === 'SELECT') return;
   const act = b.dataset.act;
   if (act === 'build') {
-    b.disabled = true;
-    const r = await apiPost('/api/ed/build', { tcode: b.dataset.tcode, type: b.dataset.type });
-    if (!r.ok) showToast(r.error || '건설 실패', 'err');
-    else { showToast(`🏗️ ${meta.buildings.find((x) => x.id === b.dataset.type).ko} 공사 시작 — ${fmtSec(r.building.remain)} (졸라맨이 부지로 이동해 망치질합니다)`, 'ok', 2600); }
-    await refreshState();
-    renderSheet();
+    // v2.2.0 — 위치를 골라 짓기: 3차 월드 배치 모드로 들어간다
+    await startPlacement(b.dataset.type, b.dataset.tcode);
   } else if (act === 'craft') {
     b.disabled = true;
     const r = await apiPost('/api/ed/craft', { item: b.dataset.item });
@@ -1577,9 +1914,23 @@ for (const b of document.querySelectorAll('.steps button')) {
   b.addEventListener('click', () => {
     const n = Number(b.dataset.step);
     if (n === 0 && stage === 0) { clearSelection(); goToStage(0, { home: true, via: 'button' }); return; }
+    if (n === 3 && stage < 3) {
+      // 하단 3차 버튼: 내 구역(기지) 중심으로 명시 이동
+      const own = ownTerritories();
+      if (own.length) { goToStage(3, { lat: own[0].lat, lng: own[0].lng, via: 'button', tapPoint: centerPoint() }); return; }
+    }
     goToStage(n, { via: 'button' });
   });
 }
+const btnHomeEl = document.getElementById('btnHome');
+if (btnHomeEl) btnHomeEl.addEventListener('click', async () => {
+  if (!gameState) return;
+  let terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
+  if (!terr || !terr.mine) terr = ownTerritories()[0];
+  if (!terr) return;
+  clearSelection();
+  await goToStage(3, { lat: terr.lat, lng: terr.lng, via: 'button', reanchor: true, noSnap: true, tapPoint: centerPoint() });
+});
 $('#btnZoomOut').addEventListener('click', () => {
   if (stage <= 0 || busy) return;
   goToStage(stage - 1, { via: 'button', tapPoint: centerPoint() });
@@ -1642,8 +1993,8 @@ async function boot() {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     meta = await (await fetch('/api/ed/meta')).json();
-    const regions = await (await fetch('/data/world_regions.json')).json();
-    polys = buildPolyIndex(regions);
+    const zonesData = await (await fetch('/data/equal_zones.json')).json();
+    polys = buildPolyIndex(zonesData);
 
     globe = await createGlobeWorld(renderer, { quality, onProgress: setLoaderProgress });
     quality = globe.quality || 'high';
@@ -1733,9 +2084,11 @@ function frame(now) {
   }
   frameCount++;
   window.__clayFrames = frameCount;
-  if (stage === 3 && frameCount % 5 === 0) updateStaminaUi();
+  // v2.2.0 — 파견 부대 실시간 이동 위치 보간 → 현재 월드(지구본/2차/3차)에 걷는 모습·경로 표시
+  if (w && w.setMovingUnits && frameCount % 2 === 0) { try { w.setMovingUnits(computeMovingUnits()); } catch (_) {} }
+  if (stage >= 2 && frameCount % 5 === 0) updateStaminaUi();
   if (stage === 3 && frameCount % 15 === 0 && cardTarget && cardTarget.type === 'man') updateManStatusUi();
-  if (stage === 3) positionSyncTick(dt);
+  if (stage >= 2) positionSyncTick(dt);
   // 3차 월드에서 서버 상태가 오면 건설 진행률·채집 위상을 보정하기 위해 주기적으로 카드 갱신
   if (stage === 3 && frameCount % 30 === 0 && cardTarget && cardTarget.type === 'node' && miniWorld) {
     // no-op (card stays)
@@ -1744,11 +2097,56 @@ function frame(now) {
 setInterval(() => { if (token && !wsOpen && Date.now() - lastStateFetch > 2500) refreshState(); }, 3000);
 
 // ===========================================================================
+// v2.2.0 — 파견 부대 실시간 이동(대권 보간) 계산
+// ===========================================================================
+function latLngToUnit(lat, lng) {
+  const la = lat * Math.PI / 180, lo = lng * Math.PI / 180;
+  return [Math.cos(la) * Math.cos(lo), Math.sin(la), Math.cos(la) * Math.sin(lo)];
+}
+function unitToLatLng(v) {
+  const n = Math.hypot(v[0], v[1], v[2]) || 1;
+  return [Math.asin(Math.max(-1, Math.min(1, v[1] / n))) * 180 / Math.PI, Math.atan2(v[2], v[0]) * 180 / Math.PI];
+}
+function greatCirclePos(lat1, lng1, lat2, lng2, p) {
+  const a = latLngToUnit(lat1, lng1), b = latLngToUnit(lat2, lng2);
+  let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  dot = Math.max(-1, Math.min(1, dot));
+  const w = Math.acos(dot);
+  let v;
+  if (w < 1e-6) v = b;
+  else {
+    const s = Math.sin(w);
+    const ka = Math.sin((1 - p) * w) / s, kb = Math.sin(p * w) / s;
+    v = [a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb];
+  }
+  return unitToLatLng(v);
+}
+function computeMovingUnits() {
+  if (!gameState || !Array.isArray(gameState.movements)) return [];
+  const ts = gameState.timeScale || 1;
+  const elapsedReal = (performance.now() - stateRecvPerf) / 1000;
+  const out = [];
+  for (const m of gameState.movements) {
+    if (m.status !== 'moving' || m.fromLat == null || m.toLat == null) continue;
+    const total = Number(m.total) || 1;
+    const remainNow = Number(m.remain) - elapsedReal * ts;
+    const p = Math.max(0, Math.min(1, 1 - remainNow / total));
+    const [lat, lng] = greatCirclePos(m.fromLat, m.fromLng, m.toLat, m.toLng, p);
+    const units = (m.unitDetails && m.unitDetails.length) ? m.unitDetails : [{ id: 0, kind: 'stickman', name: '파견대', colorHex: '#dc1f1a' }];
+    for (const u of units) {
+      out.push({ key: `${m.id}:${u.id}`, movementId: m.id, unitId: u.id, kind: u.kind, name: u.name, colorHex: u.colorHex, route: m.route, moveKind: m.kind,
+        p, lat, lng, fromLat: m.fromLat, fromLng: m.fromLng, toLat: m.toLat, toLng: m.toLng, pid: m.pid, isMine: gameState.me && m.pid === gameState.me.pid });
+    }
+  }
+  return out;
+}
+
+// ===========================================================================
 // 테스트/자동화 API
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.1.0',
+    version: '2.2.0',
     pauseRender: () => { renderPaused = true; },
     resumeRender: () => { renderPaused = false; },
     get transitions() { return transitionsLog; },
@@ -1769,8 +2167,8 @@ function makeTestApi() {
     assignGather: (unitId, nodeId) => apiPost('/api/ed/gather', { unitId, nodeId }),
     selectPoint: (lat, lng, kind) => selectPoint(lat, lng, kind || 'globe'),
     walkTo: (x, z) => miniWorld && miniWorld.walkTo(x, z),
-    setInput: (dx, dy) => miniWorld && miniWorld.setInput(dx, dy),
-    clearInput: () => miniWorld && miniWorld.clearInput(),
+    setInput: (dx, dy) => { const w = controlWorld(); return w && w.setInput ? w.setInput(dx, dy) : false; },
+    clearInput: () => { const w = controlWorld(); if (w && w.clearInput) w.clearInput(); },
     clearSelection,
     refresh: refreshState,
     claim: claimTerritory,
@@ -1778,10 +2176,18 @@ function makeTestApi() {
     territoryAt: (lat, lng) => { const t = territoryFor(lat, lng); return t ? { code: t.code, units: t.units.length, mineUnits: t.units.filter((u) => u.mine).length, blds: t.buildings.length, lat: t.lat, lng: t.lng } : null; },
     snapAt: (lat, lng) => snapAnchorForMini(lat, lng),
     snapshot() { return this.getState(); },
+    movements: () => computeMovingUnits(),
+    greatCirclePos,
+    placementCheck: (lx, lz) => placementCheck(lx, lz),
+    exitPlacement: () => exitPlacement(),
+    applyMultiSelection: (ids) => applyMultiSelection(ids),
+    boxSelect: (x0, y0, x1, y1) => { const w = activeSelectWorld(); if (!w || !w.selectInRect) return []; const ids = w.selectInRect(x0, y0, x1, y1); if (ids.length) applyMultiSelection(ids); return ids; },
+    placement: () => (placeMode ? { ...placeMode } : null),
+    startPlacement,
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.1.0', stage, world: activeKind, busy, joined, quality,
+        version: '2.2.0', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {
@@ -1795,6 +2201,9 @@ function makeTestApi() {
         renderer: renderer ? { pixelRatio: renderer.getPixelRatio(), w: renderer.domElement.width, h: renderer.domElement.height, cssW: renderer.domElement.clientWidth, cssH: renderer.domElement.clientHeight } : null,
         card: { visible: !$('#infoCard').hidden, title: $('#infoTitle').textContent, kicker: $('#infoKicker').textContent, terr: $('#terrName') ? ($('#terrName').textContent || '') : '', biome: $('#infoBiome').textContent },
         sheet: { open: !$('#sheet').hidden, tab: ui.sheetTab },
+        placement: placeMode ? { ...placeMode } : null,
+        movingUnits: (() => { try { return computeMovingUnits().length; } catch (_) { return 0; } })(),
+        selectedUnits: (() => { const w = activeSelectWorld(); return w && w.getSelectedUnits ? w.getSelectedUnits() : []; })(),
         region: regionWorld ? { ...regionWorld.getState(), ownerHex: regionWorld.ownerHex, anchorCode: regionWorld.anchorCode } : null,
         mini: miniWorld ? { ...miniWorld.getState(), ownerHex: miniWorld.ownerHex, anchorCode: miniWorld.anchorCode } : null
       };

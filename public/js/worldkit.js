@@ -356,12 +356,15 @@ export function pickTerrain(field, camera, clientX, clientY, rect) {
 export function createOrbitRig(canvas, opts) {
   const {
     minDist = 4, maxDist = 140, minEl = 8, maxEl = 82, azSens = 0.24, elSens = 0.16,
-    focusY, panLimit = 30, autoSpeed = 4, lift = 0.5
+    focusY, panLimit = 30, autoSpeed = 4, lift = 0.5,
+    // v2.2.0 — 2·3차 월드 조작: 한 손가락(좌클릭) 드래그 = 드론 팬, 두 손가락(우클릭/Shift) = 궤도 회전 + 핀치 줌
+    panOneFinger = false
   } = opts;
   const rig = {
     enabled: false, autoRotate: false,
     focus: { x: 0, z: 0 }, dist: 30, az: 180, el: 30,
-    tween: null, pointers: new Map(), pinchPrev: 0, centroidPrev: null, panning: false
+    tween: null, pointers: new Map(), pinchPrev: 0, centroidPrev: null, anglePrev: 0, panning: false,
+    boxBlocked: false, ignored: new Set(), userMoved: false, panOneFinger
   };
   const clampFocus = () => {
     rig.focus.x = Math.max(-panLimit, Math.min(panLimit, rig.focus.x));
@@ -381,9 +384,10 @@ export function createOrbitRig(canvas, opts) {
       dist: dist != null ? dist : rig.dist, az: az != null ? az : rig.az, el: el != null ? el : rig.el
     };
     if (target.az - rig.az > 180) target.az -= 360;
+    if (target.az - rig.az < -180) target.az += 360;
     rig.tween = {
       fx: rig.focus.x, fz: rig.focus.z, d: rig.dist, az: rig.az, el: rig.el,
-      tx: target.x, tz: target.z, td: target.dist, taz: target.az, tel: target.el,
+      tx: Math.max(-panLimit, Math.min(panLimit, target.x)), tz: Math.max(-panLimit, Math.min(panLimit, target.z)), td: target.dist, taz: target.az, tel: target.el,
       t0: performance.now(), duration, easing, onDone
     };
   };
@@ -415,41 +419,6 @@ export function createOrbitRig(canvas, opts) {
     camera.up.set(0, 1, 0);
     camera.lookAt(rig.focus.x, fy, rig.focus.z);
   };
-  // --- 입력 ---
-  function onDown(e) {
-    if (!rig.enabled) return;
-    rig.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (rig.pointers.size === 1) rig.panning = e.button === 2 || e.shiftKey ? 'down' : null;
-    rig.pinchPrev = 0; rig.centroidPrev = null;
-  }
-  function onMove(e) {
-    if (!rig.enabled || !rig.pointers.has(e.pointerId)) return;
-    const p = rig.pointers.get(e.pointerId);
-    const dx = e.clientX - p.x, dy = e.clientY - p.y;
-    p.x = e.clientX; p.y = e.clientY;
-    if (rig.pointers.size === 1 && !rig.pan(e, dx, dy)) {
-      rig.tween = null;
-      rig.az -= dx * azSens;
-      rig.el = Math.max(minEl, Math.min(maxEl, rig.el + dy * elSens));
-    } else if (rig.pointers.size === 2) {
-      const [a, b] = [...rig.pointers.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
-      if (rig.pinchPrev && d > 4) {
-        rig.tween = null;
-        rig.dist = Math.max(minDist, Math.min(maxDist, rig.dist * rig.pinchPrev / d));
-      }
-      if (rig.centroidPrev) rig.panBy(cx - rig.centroidPrev.x, cy - rig.centroidPrev.y);
-      rig.pinchPrev = d; rig.centroidPrev = { x: cx, y: cy };
-    }
-  }
-  rig.pan = (e, dx, dy) => {
-    if (e.buttons === 2 || e.buttons === 1 && (e.shiftKey || rig.panning)) {
-      rig.panBy(dx, dy);
-      return true;
-    }
-    return false;
-  };
   rig.panBy = (dx, dy) => {
     const azr = rig.az * Math.PI / 180;
     const rightX = Math.cos(azr), rightZ = -Math.sin(azr);
@@ -458,10 +427,84 @@ export function createOrbitRig(canvas, opts) {
     rig.focus.x += (-dx * rightX + dy * fwdX) * k;
     rig.focus.z += (-dx * rightZ + dy * fwdZ) * k;
     clampFocus();
+    rig.userMoved = true;
+    rig.tween = null;
   };
+  rig.orbitBy = (dx, dy) => {
+    rig.tween = null;
+    rig.az -= dx * azSens;
+    rig.el = Math.max(minEl, Math.min(maxEl, rig.el + dy * elSens));
+    rig.userMoved = true;
+  };
+  // 롱프레스 박스 선택이 시작되면 해당 포인터의 드래그를 카메라 조작에서 제외
+  rig.abortPointer = (id) => {
+    rig.ignored.add(id);
+    rig.pointers.delete(id);
+    if (rig.pointers.size === 0) { rig.pinchPrev = 0; rig.centroidPrev = null; }
+  };
+  // --- 입력 ---
+  function onDown(e) {
+    if (!rig.enabled) return;
+    if (rig.boxBlocked) return;
+    rig.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (rig.pointers.size === 1) rig.panning = null;
+    rig.pinchPrev = 0; rig.centroidPrev = null; rig.anglePrev = 0;
+  }
+  function onMove(e) {
+    if (!rig.enabled || rig.ignored.has(e.pointerId)) return;
+    const p = rig.pointers.get(e.pointerId);
+    if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (rig.boxBlocked) return;
+    if (rig.pointers.size === 1) {
+      const rotateBtn = (e.buttons & 2) !== 0 || e.shiftKey;
+      if (panOneFinger) {
+        // 새 방식: 한 손가락/좌클릭 드래그 = 드론 팬, 우클릭/Shift+드래그 = 화면 회전
+        if (rotateBtn) rig.orbitBy(dx, dy);
+        else if (dx || dy) rig.panBy(dx, dy);
+      } else {
+        if (rotateBtn) rig.panBy(dx, dy);
+        else rig.orbitBy(dx, dy);
+      }
+    } else if (rig.pointers.size === 2) {
+      const [a, b] = [...rig.pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      if (panOneFinger) {
+        // 두 손가락: 각도 변화 + 평행 이동으로 궤도 회전, 거리 변화로 핀치 줌
+        if (rig.pinchPrev && d > 4) {
+          rig.tween = null;
+          rig.dist = Math.max(minDist, Math.min(maxDist, rig.dist * rig.pinchPrev / d));
+          rig.userMoved = true;
+        }
+        if (rig.centroidPrev) {
+          const mdx = cx - rig.centroidPrev.x, mdy = cy - rig.centroidPrev.y;
+          let da = ang - rig.anglePrev;
+          while (da > Math.PI) da -= Math.PI * 2;
+          while (da < -Math.PI) da += Math.PI * 2;
+          rig.tween = null;
+          rig.az -= (da * 180 / Math.PI) * 0.9;
+          rig.az -= mdx * azSens * 0.55;
+          rig.el = Math.max(minEl, Math.min(maxEl, rig.el + mdy * elSens * 0.55));
+          rig.userMoved = true;
+        }
+        rig.pinchPrev = d; rig.centroidPrev = { x: cx, y: cy }; rig.anglePrev = ang;
+      } else {
+        if (rig.pinchPrev && d > 4) {
+          rig.tween = null;
+          rig.dist = Math.max(minDist, Math.min(maxDist, rig.dist * rig.pinchPrev / d));
+        }
+        if (rig.centroidPrev) rig.panBy(cx - rig.centroidPrev.x, cy - rig.centroidPrev.y);
+        rig.pinchPrev = d; rig.centroidPrev = { x: cx, y: cy };
+      }
+    }
+  }
   function onUp(e) {
+    rig.ignored.delete(e.pointerId);
     rig.pointers.delete(e.pointerId);
-    if (rig.pointers.size < 2) { rig.pinchPrev = 0; rig.centroidPrev = null; }
+    if (rig.pointers.size < 2) { rig.pinchPrev = 0; rig.centroidPrev = null; rig.anglePrev = 0; }
     if (rig.pointers.size === 0) rig.panning = null;
   }
   function onWheel(e) {
@@ -469,19 +512,22 @@ export function createOrbitRig(canvas, opts) {
     e.preventDefault();
     rig.tween = null;
     rig.dist = Math.max(minDist, Math.min(maxDist, rig.dist * Math.exp(e.deltaY * 0.0011)));
+    rig.userMoved = true;
   }
+  function onCtx(e) { if (rig.enabled) e.preventDefault(); }
   canvas.addEventListener('pointerdown', onDown);
   canvas.addEventListener('pointermove', onMove);
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onUp);
   canvas.addEventListener('wheel', onWheel, { passive: false });
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('contextmenu', onCtx);
   rig.dispose = () => {
     canvas.removeEventListener('pointerdown', onDown);
     canvas.removeEventListener('pointermove', onMove);
     canvas.removeEventListener('pointerup', onUp);
     canvas.removeEventListener('pointercancel', onUp);
     canvas.removeEventListener('wheel', onWheel);
+    canvas.removeEventListener('contextmenu', onCtx);
   };
   return rig;
 }

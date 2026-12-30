@@ -1,8 +1,8 @@
 // EARTH DOMINION v2.1.0 — 3차 확대: 재구성된 초근접 클레이 미니어처 월드
-// 졸라맨 키 = 1.0 단위. 땅바닥 점토 손자국·잔디·모래·바위·언덕·해안 물결,
+// 인간 키 = 1.0 단위. 땅바닥 점토 손자국·잔디·모래·바위·언덕·해안 물결,
 // 실제로 채집 가능한 3D 자원 노드(나무·광맥·채석장·농지·유정)와
-// 실제 플레이어의 졸라맨·건물·차량·선박·항공기만 렌더링한다 (가짜 주민·장식 비행기 없음).
-// 졸라맨은 자원 노드까지 걸어가 채집하고(도끼질/곡괭이질) 자원을 들고 기지로 돌아와 납품한다.
+// 실제 플레이어의 인간·건물·차량·선박·항공기만 렌더링한다 (가짜 주민·장식 비행기 없음).
+// 인간은 자원 노드까지 걸어가 채집하고(도끼질/곡괭이질) 자원을 들고 기지로 돌아와 납품한다.
 import * as THREE from 'three';
 import { mulberry32 } from './noise.js';
 import { createTerrainField, buildTerrainGeometry, tintGeometryByOwner, smoothstep } from './terrainfield.js';
@@ -261,6 +261,19 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
   selRing.visible = false;
   selRing.renderOrder = 3;
   scene.add(selRing);
+  // v2.2.0 — 다중 선택 링 풀 (selRing = 첫 번째 링)
+  const selRings = [selRing];
+  for (let i = 1; i < 8; i++) {
+    const r = new THREE.Mesh(
+      new THREE.RingGeometry(0.34, 0.40, 40),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, toneMapped: false })
+    );
+    r.rotation.x = -Math.PI / 2; r.visible = false; r.renderOrder = 3; scene.add(r); selRings.push(r);
+  }
+  const ghostGroup = new THREE.Group(); scene.add(ghostGroup);
+  let ghostState = null;
+  const movingGroup = new THREE.Group(); scene.add(movingGroup);
+  let movingEnts = [];
 
   const nodeRing = new THREE.Mesh(
     new THREE.RingGeometry(0.72, 0.84, 44),
@@ -284,7 +297,8 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
   // --- 카메라 리그 ---
   const rig = createOrbitRig(renderer.domElement, {
     minDist: 3.8, maxDist: 15, minEl: 6, maxEl: 78, azSens: 0.26, elSens: 0.17,
-    focusY: (x, z) => Math.max(field.heightAt(x, z), field.waterYAt(x, z)) + 0.45, panLimit: 14, autoSpeed: 3.5, lift: 0.0
+    focusY: (x, z) => Math.max(field.heightAt(x, z), field.waterYAt(x, z)) + 0.45, panLimit: 14, autoSpeed: 3.5, lift: 0.0,
+    panOneFinger: true
   });
   const DEFAULT_POSE = { focus: { x: 0, z: 0 }, dist: 9.2, az: 0, el: 18 };
   const INTRO_POSE = { focus: { x: 0, z: 0 }, dist: 30, az: 8, el: 56 };
@@ -297,12 +311,13 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
   const nodeGroup = new THREE.Group(); scene.add(nodeGroup);
   const airGroup = new THREE.Group(); scene.add(airGroup);
   const spinners = [];
-  const men = [];              // 졸라맨 엔티티 (실제 유닛만)
+  const men = [];              // 인간 엔티티 (실제 유닛만)
   const entByUnit = new Map();
   const bldEntries = new Map();
   const nodes = [];            // 채집 가능한 3D 자원 노드
   const airPlanes = [];        // 실제로 제작된 항공기만
   let selectedUnitId = null;
+  const selectedUnits = new Set();
   let selectedNodeId = null;
   let buildingsBuilt = 0, vehiclesBuilt = 0;
   let currentTerritory = null;
@@ -348,6 +363,8 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
     const list = terr.nodes || [];
     for (const n of list) {
       const [lx, lz] = localOfUnit(tlat, tlng, n.x, n.z);
+      // v2.2.0 — 현재 3차 창(앵커 주변) 밖의 구역 자원은 이 창에 그리지 않는다 (다른 구역은 그 구역 중심으로 이동해 확인)
+      if (Math.abs(lx) > halfSize * 0.93 || Math.abs(lz) > halfSize * 0.93) continue;
       const p = nearestLandLocal(clamp(lx, -lim, lim), clamp(lz, -lim, lim), 5, 0.28);
       const y = Math.max(field.heightAt(p.x, p.z), field.waterYAt(p.x, p.z));
       const g = createResourceNode(n.res, n.kind, textures.clayNormal);
@@ -356,10 +373,10 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
       g.scale.setScalar(H * 0.92);
       g.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = shadows; } });
       nodeGroup.add(g);
-      const label = makeLabelSprite(`${RES_KO[n.res] || n.res} · ${n.kindKo}`, { color: '#eef3fb', dot: RES_COLOR[n.res] || '#fff', fontSize: 46 }, 0.028);
+      const label = makeLabelSprite(`${RES_KO[n.res] || n.res}`, { color: '#eef3fb', dot: RES_COLOR[n.res] || '#fff', fontSize: 46 }, 0.028);
       label.position.set(p.x, y + 1.95 + (n.idx % 3) * 0.14, p.z);
       nodeGroup.add(label);
-      nodes.push({ ...n, lx: p.x, lz: p.z, y, group: g, label });
+      nodes.push({ ...n, lx: p.x, lz: p.z, y, group: g, label, labelText: `${RES_KO[n.res] || n.res}` });
     }
   }
   function pickNode(clientX, clientY) {
@@ -389,7 +406,7 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
   }
 
   // ===========================================================================
-  // 졸라맨 엔티티 (실제 유닛만)
+  // 인간 엔티티 (실제 유닛만)
   // ===========================================================================
   function makeEntity({ unitId, pid, colorHex, name, equip, role, serverX, serverZ, isOwn, heading, stamina, territory: terrInfo }) {
     const mesh = createStickman({ colorHex, clayNormal: textures.clayNormal, unitHeight: H });
@@ -399,6 +416,7 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
     const ent = {
       unitId, pid, colorHex, name, role, equip: equip || {}, isOwn: !!isOwn, mesh,
       x: clamp(lx, -lim, lim), z: clamp(lz, -lim, lim), serverLX: clamp(lx, -lim, lim), serverLZ: clamp(lz, -lim, lim),
+      localMoveAt: 0, movingKind: 'land', movingName: '',
       y: 0, heading: heading != null ? heading : rnd() * Math.PI * 2, headingTarget: null,
       phase: rnd() * 6.28, seed: rnd(), walking: false, swimming: false, swimBlend: 0, walkBlend: 0, workBlend: 0,
       stamina: stamina != null ? stamina : 100, target: null, hasInput: false, inputDx: 0, inputDy: 0,
@@ -504,6 +522,7 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
   function createBuildingEntry(b, terr) {
     const tlat = terr.lat, tlng = terr.lng;
     const [lx, lz] = localOfUnit(tlat, tlng, b.x, b.z);
+    if (Math.abs(lx) > halfSize * 0.95 || Math.abs(lz) > halfSize * 0.95) return null;
     const y = Math.max(field.heightAt(lx, lz), field.waterYAt(lx, lz));
     const entry = { id: b.id, type: b.type, status: b.status, b, remain: b.remain, total: b.total, builderUnit: b.builderUnit, lx, lz, y, rot: b.rot || 0, group: null, site: null, ghost: null, ps: null, solid: null };
     if (b.status === 'building') {
@@ -592,13 +611,14 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
       const ex = bldEntries.get(b.id);
       if (!ex || ex.status !== b.status || ex.type !== b.type) {
         if (ex) removeBuildingEntry(ex);
-        createBuildingEntry(b, terr);
+        const ne = createBuildingEntry(b, terr);
+        if (!ne) { seenB.delete(b.id); continue; }
       } else updateBuildingEntry(ex, b);
     }
     for (const e of [...bldEntries.values()]) if (!seenB.has(e.id)) removeBuildingEntry(e);
     buildingsBuilt = bldEntries.size;
 
-    // --- 졸라맨 엔티티 ---
+    // --- 인간 엔티티 ---
     const seenU = new Set();
     const builderJobs = new Map();
     for (const e of bldEntries.values()) if (e.status === 'building' && e.builderUnit != null) builderJobs.set(e.builderUnit, e);
@@ -607,6 +627,15 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
       seenU.add(u.id);
       const loadoutChanged = (ent) => JSON.stringify(ent.equip || {}) !== JSON.stringify(u.equip || {}) || ent.colorHex !== u.colorHex;
       let ent = entByUnit.get(u.id);
+      // v2.2.0 — 현재 3차 창 밖(먼 곳)의 구역에 있는 인간은 이 창에 그리지 않는다
+      {
+        const [qx, qz] = localOfUnit(tlat, tlng, u.x || 0, u.z || 0);
+        if (Math.abs(qx) > halfSize * 0.95 || Math.abs(qz) > halfSize * 0.95) {
+          if (ent) { const ix = men.indexOf(ent); if (ix >= 0) men.splice(ix, 1); removeEntity(ent); entByUnit.delete(u.id); }
+          seenU.delete(u.id);
+          continue;
+        }
+      }
       if (ent && loadoutChanged(ent)) { removeEntity(ent); men.splice(men.indexOf(ent), 1); entByUnit.delete(u.id); ent = null; }
       if (ent && terrChanged) { const ix = men.indexOf(ent); if (ix >= 0) men.splice(ix, 1); entByUnit.delete(u.id); ent = null; }
       if (!ent) {
@@ -615,9 +644,13 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
       if (u.mine && !ent.isOwn) ent.isOwn = true;
       ent.role = u.role;
       ent.name = u.name;
-      // 서버 위치(유닛 좌표)
+      // 서버 위치(유닛 좌표) — v2.2.0: 최근 로컬 이동(조이스틱)이 있으면 오래된 서버 좌표로 덮어쓰지 않는다
       const [slx, slz] = localOfUnit(tlat, tlng, u.x || 0, u.z || 0);
       ent.serverLX = clamp(slx, -lim, lim); ent.serverLZ = clamp(slz, -lim, lim);
+      if (u.mine) {
+        if (!ent.localMoveAt && !ent.gatherSim && !ent.job) { /* 첫 생성 위치 유지 */ }
+        else if (performance.now() - ent.localMoveAt > 2500 && !ent.hasInput && !ent.target && !ent.gatherSim && !ent.job) { ent.x = ent.serverLX; ent.z = ent.serverLZ; }
+      }
       // 왕복 채집 시뮬레이션 (서버 스냅샷을 받아 로컬에서 보간)
       if (u.gather) {
         const g = u.gather;
@@ -649,15 +682,14 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
         }
       } else if (ent.gatherSim) {
         ent.gatherSim = null; ent.gatherKey = '';
-        const [bx0, bz0] = localOfUnit(tlat, tlng, 0, 0);
-        ent.returnHome = { x: clamp(bx0, -lim, lim), z: clamp(bz0, -lim, lim) };
+        ent.returnHome = null; // v2.2.0 — 작업이 끝나도 강제로 기지로 돌아오지 않는다
       }
       // 건설 담당
       const job = !u.gather && builderJobs.get(u.id);
       if (job) {
         const jk = job.id + ':' + job.lx.toFixed(2) + ':' + job.lz.toFixed(2);
         if (ent.jobKey !== jk) { ent.jobKey = jk; ent.job = { buildingId: job.id, x: job.lx, z: job.lz }; }
-      } else if (ent.job) { ent.job = null; ent.jobKey = ''; const [bx0, bz0] = localOfUnit(tlat, tlng, 0, 0); ent.returnHome = { x: clamp(bx0, -lim, lim), z: clamp(bz0, -lim, lim) }; }
+      } else if (ent.job) { ent.job = null; ent.jobKey = ''; ent.returnHome = null; }
     }
     for (let i = men.length - 1; i >= 0; i--) {
       const m = men[i];
@@ -716,16 +748,40 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
     }
 
     if (selectedUnitId != null && !men.some((m) => m.unitId === selectedUnitId)) { selectedUnitId = null; selRing.visible = false; }
+    for (const id of [...selectedUnits]) if (!men.some((m) => m.unitId === id && m.isOwn)) selectedUnits.delete(id);
+    if (selectedUnitId == null || !selectedUnits.has(selectedUnitId)) selectedUnitId = [...selectedUnits][0] ?? null;
   }
 
-  // --- 선택 / 조종 ---
+  // --- 선택 / 조종 (v2.2.0 — 단일/다중 선택 공통, 이동은 조이스틱만) ---
   function ownSelected() { return men.find((m) => m.unitId === selectedUnitId && m.isOwn) || null; }
+  function ownSelectedEnts() { return men.filter((m) => m.isOwn && selectedUnits.has(m.unitId)); }
   function selectMan(unitId) {
+    selectedUnits.clear();
     selectedUnitId = unitId != null ? unitId : null;
     const ent = men.find((m) => m.unitId === selectedUnitId && !m.deco);
     if (!ent) { selectedUnitId = null; selRing.visible = false; return null; }
+    if (ent.isOwn) selectedUnits.add(ent.unitId);
+    // 선택 변경 시 이전 선택의 입력 해제
+    for (const m of men) if (m.isOwn && !selectedUnits.has(m.unitId)) { m.hasInput = false; m.inputDx = 0; m.inputDy = 0; }
     selRing.visible = true;
     return ent;
+  }
+  function setSelection(ids) {
+    selectedUnits.clear();
+    for (const id of ids) { const e = men.find((m) => m.unitId === id && m.isOwn); if (e) selectedUnits.add(id); }
+    selectedUnitId = [...selectedUnits][0] ?? null;
+    for (const m of men) if (m.isOwn && !selectedUnits.has(m.unitId)) { m.hasInput = false; m.inputDx = 0; m.inputDy = 0; }
+    return [...selectedUnits];
+  }
+  function selectInRect(x0, y0, x1, y1) {
+    const ids = [];
+    for (const m of men) {
+      if (!m.isOwn) continue;
+      const scr = projectToScreen(new THREE.Vector3(m.x, m.y + 0.5, m.z));
+      if (scr.z > 1) continue;
+      if (scr.x >= x0 && scr.x <= x1 && scr.y >= y0 && scr.y <= y1) ids.push(m.unitId);
+    }
+    return setSelection(ids);
   }
   function cancelWork(ent) {
     if (!ent) return;
@@ -735,29 +791,64 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
     }
   }
   function setInput(dx, dy) {
-    const ent = ownSelected();
-    if (!ent) return false;
+    const ents = ownSelectedEnts();
+    if (!ents.length) return false;
     const mag = Math.hypot(dx, dy);
-    if (mag > 0.05) cancelWork(ent);
     if (mag > 1) { dx /= mag; dy /= mag; }
-    ent.hasInput = mag > 0.05;
-    ent.inputDx = dx; ent.inputDy = dy;
-    if (ent.hasInput) ent.target = null;
+    for (const ent of ents) {
+      if (mag > 0.05) cancelWork(ent);
+      ent.hasInput = mag > 0.05;
+      ent.inputDx = dx; ent.inputDy = dy;
+      if (ent.hasInput) { ent.target = null; ent.localMoveAt = performance.now(); }
+    }
     return true;
   }
   function clearInput() {
-    const ent = ownSelected();
-    if (ent) { ent.hasInput = false; ent.inputDx = 0; ent.inputDy = 0; }
+    for (const ent of ownSelectedEnts()) { ent.hasInput = false; ent.inputDx = 0; ent.inputDy = 0; }
   }
   function walkTo(x, z) {
-    const ent = ownSelected();
-    if (!ent) return { ok: false, error: 'no-selection' };
-    cancelWork(ent);
-    ent.target = { x: clamp(x, -lim, lim), z: clamp(z, -lim, lim) };
-    ent.hasInput = false; ent.inputDx = 0; ent.inputDy = 0;
-    return { ok: true, water: field.isWater(ent.target.x, ent.target.z) };
+    const ents = ownSelectedEnts();
+    if (!ents.length) return { ok: false, error: 'no-selection' };
+    for (const ent of ents) {
+      cancelWork(ent);
+      ent.target = { x: clamp(x, -lim, lim), z: clamp(z, -lim, lim) };
+      ent.hasInput = false; ent.inputDx = 0; ent.inputDy = 0; ent.localMoveAt = performance.now();
+    }
+    return { ok: true, water: field.isWater(clamp(x, -lim, lim), clamp(z, -lim, lim)) };
   }
-  function stopMove() { const ent = ownSelected(); if (ent) { ent.target = null; ent.hasInput = false; ent.inputDx = 0; ent.inputDy = 0; } }
+  function stopMove() { for (const ent of ownSelectedEnts()) { ent.target = null; ent.hasInput = false; ent.inputDx = 0; ent.inputDy = 0; } }
+
+  // v2.2.0 — 건물 위치 지정 배치: 반투명 고스트 + 적합(초록)/부적합(빨강) 링
+  function clearGhost() {
+    for (let i = ghostGroup.children.length - 1; i >= 0; i--) {
+      const ch = ghostGroup.children[i];
+      ch.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose && o.material.dispose(); });
+      ghostGroup.remove(ch);
+    }
+  }
+  function setGhost(g) {
+    ghostState = g || null;
+    clearGhost();
+    if (!g) return;
+    const y = Math.max(field.heightAt(g.lx, g.lz), field.waterYAt(g.lx, g.lz));
+    const mesh = createBuildingMesh(g.type, textures.clayNormal);
+    mesh.position.set(g.lx, y - 0.05, g.lz);
+    mesh.scale.setScalar(0.62);
+    mesh.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.62; o.material.color = new THREE.Color(g.ok ? '#5be08a' : '#ff5a52'); o.castShadow = false; } });
+    ghostGroup.add(mesh);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.28, 44), new THREE.MeshBasicMaterial({ color: g.ok ? 0x5be08a : 0xff5a52, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+    ring.rotation.x = -Math.PI / 2; ring.position.set(g.lx, y + 0.05, g.lz); ring.renderOrder = 4;
+    ghostGroup.add(ring);
+  }
+  function pickGroundOnly(clientX, clientY) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const hit = pickTerrain(field, camera, clientX, clientY, rect);
+    if (!hit) return null;
+    const [lat, lng] = field.toLatLng(hit.x, hit.z);
+    return { type: 'ground', ...hit, lat, lng };
+  }
+  function localToUnit(lx, lz, tlat, tlng) { return localBackToUnit(tlat, tlng, lx, lz); }
+  function localOfUnitPub(ux, uz, tlat, tlng) { return localOfUnit(tlat, tlng, ux, uz); }
 
   function rescue(ent) {
     let best = null;
@@ -810,11 +901,29 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
     }
     return best;
   }
+  function pickBuilding(clientX, clientY) {
+    let best = null, bestD = 1e9;
+    for (const e of bldEntries.values()) {
+      const base = new THREE.Vector3(e.lx, e.y, e.lz);
+      const top = base.clone(); top.y += 1.7;
+      const pb = projectToScreen(base), pt = projectToScreen(top);
+      if (pb.z > 1 || pt.z > 1) continue;
+      if (camera.position.distanceTo(base) > 34) continue;
+      const hPx = Math.hypot(pt.x - pb.x, pt.y - pb.y);
+      const cx = pb.x, cy = (pb.y + pt.y) / 2;
+      const rx = Math.max(18, hPx * 0.45 + 12), ry = Math.max(18, hPx * 0.62 + 10);
+      const d = Math.hypot((clientX - cx) / rx, (clientY - cy) / ry);
+      if (d <= 1 && d < bestD) { best = e; bestD = d; }
+    }
+    return best;
+  }
   function pick(clientX, clientY) {
     const man = pickMan(clientX, clientY);
     if (man) return { type: 'man', man };
     const node = pickNode(clientX, clientY);
     if (node) return { type: 'node', node };
+    const bld = pickBuilding(clientX, clientY);
+    if (bld) return { type: 'building', building: { id: bld.id, type: bld.type, status: bld.status, remain: bld.remain, total: bld.total, b: bld.b } };
     const rect = renderer.domElement.getBoundingClientRect();
     const hit = pickTerrain(field, camera, clientX, clientY, rect);
     if (!hit) return null;
@@ -901,6 +1010,7 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
         const dl = Math.hypot(dirX, dirZ);
         if (dl > 0.01) {
           dirX /= dl; dirZ /= dl; moving = true; act = 'walking';
+          if (ent.hasInput || ent.target) ent.localMoveAt = performance.now();
           const inWater = field.isWater(ent.x, ent.z);
           const speed = inWater ? SWIM_SPEED : WALK_SPEED;
           ent.x = clamp(ent.x + dirX * speed * dt, -lim, lim);
@@ -927,7 +1037,7 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
         if (!wasSwim && ent.swimming && onEvent) onEvent({ type: 'swim-start', unitId: ent.unitId });
         px = ent.x; pz = ent.z;
       } else {
-        // 다른 플레이어의 졸라맨: 서버 위치 또는 채집 위상 위치
+        // 다른 플레이어의 인간: 서버 위치 또는 채집 위상 위치
         px = ent.serverLX; pz = ent.serverLZ;
         if (!ent.job && !ent.gatherSim) { ent.x = px; ent.z = pz; }
       }
@@ -981,25 +1091,31 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
       if (ent.label) ent.label.position.set(ent.x, floatY + 1.5 + Math.sin(time * 2 + ent.seed * 5) * 0.02, ent.z);
     }
 
-    // 선택한 내 졸라맨이 멀어지면 카메라가 부드럽게 따라간다
-    {
-      const selF = men.find((m) => m.unitId === selectedUnitId && m.isOwn);
-      if (selF && (selF.hasInput || selF.target || selF.gatherSim || selF.job) && !rig.tween) {
-        const dxf = selF.x - rig.focus.x, dzf = selF.z - rig.focus.z;
-        if (Math.hypot(dxf, dzf) > 2.2) {
-          const k = Math.min(1, dt * (selF.gatherSim || selF.job ? 1.6 : 3.2));
-          rig.focus.x = clamp(rig.focus.x + dxf * k, -14, 14);
-          rig.focus.z = clamp(rig.focus.z + dzf * k, -14, 14);
-        }
-      }
+    // v2.2.0 — 카메라 자동 추적 제거: 선택하거나 걸어가도 시점은 사용자가 둔 자리에 그대로 머문다.
+    // (시점 이동은 사용자의 한 손가락 드론 이동·두 손가락 회전/줌·'시점 초기화' 버튼으로만)
+    // 다중 선택 링
+    const selEnts = ownSelectedEnts();
+    for (let i = 0; i < selRings.length; i++) {
+      const r = selRings[i];
+      const e = selEnts[i];
+      if (e) {
+        r.visible = true;
+        r.position.set(e.x, Math.max(field.heightAt(e.x, e.z), field.waterYAt(e.x, e.z)) + 0.035, e.z);
+        r.scale.setScalar(1 + Math.sin(time * 4) * 0.05);
+      } else r.visible = false;
     }
-    // 선택 링
-    const sel = men.find((m) => m.unitId === selectedUnitId);
-    if (sel) {
-      selRing.visible = true;
-      selRing.position.set(sel.x, Math.max(field.heightAt(sel.x, sel.z), field.waterYAt(sel.x, sel.z)) + 0.035, sel.z);
-      selRing.scale.setScalar(1 + Math.sin(time * 4) * 0.05);
-    } else selRing.visible = false;
+    // 배치 고스트 링 맥동
+    if (ghostState) {
+      const ring = ghostGroup.children[1];
+      if (ring) ring.scale.setScalar(1 + Math.sin(time * 5) * 0.05);
+    }
+    // 파견 부대(이동 중 인간·선박·항공기) 걷기/이동 모션
+    for (const m of movingEnts) {
+      if (!m.visible) continue;
+      m.phase += dt * (m.route === 'land' ? 10.5 : 4.5);
+      if (m.kind === 'stickman') poseStickman(m.mesh, { walk: 1, phase: m.phase, t: time, seed: m.seed });
+      else if (m.prop) m.prop.rotation.z += dt * 36;
+    }
     if (selectedNodeId != null) {
       const n = nodes.find((x) => x.id === selectedNodeId);
       if (n) { nodeRing.visible = true; nodeRing.scale.setScalar(1 + Math.sin(time * 4) * 0.05); } else nodeRing.visible = false;
@@ -1066,10 +1182,10 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
       villagers: 0,
       nodes: nodes.map((n) => {
         const scr = projectToScreen(new THREE.Vector3(n.lx, n.y + 0.5, n.lz));
-        return { id: n.id, res: n.res, kind: n.kind, kindKo: n.kindKo, amount: n.amount, gatherSec: n.gatherSec, x: Math.round(n.x * 100) / 100, z: Math.round(n.z * 100) / 100, lx: Math.round(n.lx * 100) / 100, lz: Math.round(n.lz * 100) / 100, screen: { x: Math.round(scr.x), y: Math.round(scr.y) }, selected: n.id === selectedNodeId };
+        return { id: n.id, res: n.res, kind: n.kind, kindKo: n.kindKo, labelText: n.labelText, amount: n.amount, gatherSec: n.gatherSec, x: Math.round(n.x * 100) / 100, z: Math.round(n.z * 100) / 100, lx: Math.round(n.lx * 100) / 100, lz: Math.round(n.lz * 100) / 100, screen: { x: Math.round(scr.x), y: Math.round(scr.y) }, selected: n.id === selectedNodeId };
       }),
       sites: [...bldEntries.values()].filter((e) => e.status === 'building').map((e) => ({ id: e.id, type: e.type, remain: Math.round(e.remain * 10) / 10, total: e.total, pct: Math.round(clamp(1 - e.remain / Math.max(0.01, e.total), 0, 1) * 100), x: Math.round(e.lx * 100) / 100, z: Math.round(e.lz * 100) / 100 })),
-      buildingsList: [...bldEntries.values()].map((e) => ({ id: e.id, type: e.type, status: e.status, remain: Math.round(e.remain * 10) / 10, total: e.total, pct: Math.round(clamp(1 - e.remain / Math.max(0.01, e.total), 0, 1) * 100) })),
+      buildingsList: [...bldEntries.values()].map((e) => { const scr = projectToScreen(new THREE.Vector3(e.lx, e.y + 0.6, e.lz)); return { id: e.id, type: e.type, status: e.status, remain: Math.round(e.remain * 10) / 10, total: e.total, pct: Math.round(clamp(1 - e.remain / Math.max(0.01, e.total), 0, 1) * 100), x: Math.round(e.lx * 100) / 100, z: Math.round(e.lz * 100) / 100, screen: { x: Math.round(scr.x), y: Math.round(scr.y) } }; }),
       territory: currentTerritory ? currentTerritory.code : null,
       owner: currentTerritory && currentTerritory.owner ? currentTerritory.owner.pid : null,
       men: men.map((m) => {
@@ -1087,6 +1203,9 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
         };
       }),
       selectedUnit: selectedUnitId,
+      selectedUnits: [...selectedUnits],
+      movingUnits: movingEnts.filter((m) => m.visible).length,
+      ghost: ghostState ? { type: ghostState.type, x: Math.round(ghostState.lx * 100) / 100, z: Math.round(ghostState.lz * 100) / 100, ok: !!ghostState.ok } : null,
       selectedNode: selectedNodeId,
       timeScale: stateTimeScale,
       control: sel ? {
@@ -1100,6 +1219,41 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
       custom: true,
       usesGlobalGlobeTexture: false
     };
+  }
+
+  // v2.2.0 — 파견 부대(이동 중) 표시: 현재 미니 월드 범위 안에 들어오는 지점에 실제 걷는 인간/배/비행기
+  function setMovingUnits(list) {
+    const want = new Map();
+    for (const mu of list || []) {
+      const [lx, lz] = field.fromLatLng(mu.lat, mu.lng);
+      if (Math.abs(lx) > lim * 1.02 || Math.abs(lz) > lim * 1.02) continue;
+      want.set(mu.key, { mu, lx: clamp(lx, -lim, lim), lz: clamp(lz, -lim, lim) });
+    }
+    // 제거된 것 정리
+    for (let i = movingEnts.length - 1; i >= 0; i--) {
+      const m = movingEnts[i];
+      if (!want.has(m.key)) { movingGroup.remove(m.root); m.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); movingEnts.splice(i, 1); }
+    }
+    for (const [key, { mu, lx, lz }] of want) {
+      let m = movingEnts.find((x) => x.key === key);
+      if (!m) {
+        let root, mesh = null, prop = null;
+        if (mu.route === 'naval') { const v = createVehicle(mu.kind || 'transport_ship', textures.clayNormal, mu.colorHex || '#dc1f1a'); root = v.group; root.scale.setScalar(0.9); prop = null; }
+        else if (mu.route === 'air') { const a = createAirplane({ bodyHex: '#e6edf3', wingHex: mu.colorHex || '#dc1f1a', accentHex: '#3b4048', clayNormal: textures.clayNormal }); root = a.group; root.scale.setScalar(5.2 / 1.12); prop = a.prop; }
+        else { mesh = createStickman({ colorHex: mu.colorHex || '#dc1f1a', clayNormal: textures.clayNormal, unitHeight: H }); mesh.root.rotation.order = 'YXZ'; root = mesh.root; root.traverse((o) => { if (o.isMesh) o.castShadow = shadows; }); }
+        movingGroup.add(root);
+        m = { key, root, mesh, prop, phase: rnd() * 6.28, seed: rnd(), visible: false, route: mu.route, kind: mu.kind };
+        movingEnts.push(m);
+      }
+      m.visible = true;
+      m.route = mu.route; m.kind = mu.kind;
+      const y = Math.max(field.heightAt(lx, lz), field.waterYAt(lx, lz));
+      m.root.position.set(lx, y + (mu.route === 'air' ? 3.2 : mu.route === 'naval' ? 0.08 : 0), lz);
+      // 진행 방향(대권 방향을 로컬로)
+      const [fx, fz] = field.fromLatLng(mu.fromLat, mu.fromLng), [tx, tz] = field.fromLatLng(mu.toLat, mu.toLng);
+      const ang = Math.atan2(tx - fx, tz - fz);
+      m.root.rotation.y = ang;
+    }
   }
 
   function unitLocalToServer(unitId) {
@@ -1123,7 +1277,8 @@ export function buildMiniWorld({ renderer, quality = 'high', anchor, territory =
     kind: 'mini', scene, camera, rig, field, terrain, water, selRing, nodeRing, marker, men, nodes, trees,
     H, halfSize, anchor: { lat: lat0, lng: lng0 },
     DEFAULT_POSE, INTRO_POSE,
-    setMarker, pick, pickMan, pickNode, selectMan, selectNode, setInput, clearInput, walkTo, stopMove, getControl,
+    setMarker, pick, pickMan, pickNode, pickBuilding, pickGroundOnly, selectMan, selectNode, setSelection, selectInRect, getSelectedUnits: () => [...selectedUnits], setInput, clearInput, walkTo, stopMove, getControl,
+    setGhost, localToUnit, localOfUnit: localOfUnitPub, setMovingUnits,
     update, getState, applyState, unitLocalToServer, dispose,
     get planes() { return airPlanes; },
     get selectedUnit() { return selectedUnitId; },

@@ -1,7 +1,7 @@
 // EARTH DOMINION v2.1.0 — 공용 라벨 상수 (자원 이름·색상, 유닛 분류)
 export const RES_KO = {
   iron: '철광석', copper: '구리', coal: '석탄', gold: '금', stone: '석재',
-  wood: '목재', food: '식량', oil: '석유', rare: '희귀 광물'
+  wood: '목재', food: '식량', oil: '석유', rare: '희귀'
 };
 export const RES_COLOR = {
   iron: '#c0744a', copper: '#e28a3c', coal: '#565d68', gold: '#f2c531', stone: '#c9c3b6',

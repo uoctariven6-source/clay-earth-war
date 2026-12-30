@@ -1,5 +1,5 @@
-// EARTH DOMINION — 클레이 미니어처 모델: 졸라맨 장비 · 건물 19종 · 차량/선박/항공기 15종
-// 모든 모델은 "졸라맨 키 = 1.0" 단위 공간에서 만든다.
+// EARTH DOMINION — 클레이 미니어처 모델: 인간 장비 · 건물 19종 · 차량/선박/항공기 15종
+// 모든 모델은 "인간 키 = 1.0" 단위 공간에서 만든다.
 import * as THREE from 'three';
 
 function clayMat(hex, clayNormal, strength = 0.42, extra = {}) {
@@ -33,7 +33,7 @@ function makeBuilder(clayNormal) {
 }
 
 // ---------------------------------------------------------------------------
-// 졸라맨 장비 착용 (weapon / armor / helmet / acc)
+// 인간 장비 착용 (weapon / armor / helmet / acc)
 // ---------------------------------------------------------------------------
 const WEAPON_HEX = { body: '#3b4048', wood: '#8a5a34', metal: '#9aa4ad', accent: '#c85a2f', lens: '#7fe0ff' };
 
@@ -118,7 +118,7 @@ export function createGear(equip, clayNormal) {
   return out;
 }
 
-// 졸라맨 메시에 장비 장착 (오른손에 무기, 왼팔에 방패, 몸/머리에 방어구)
+// 인간 메시에 장비 장착 (오른손에 무기, 왼팔에 방패, 몸/머리에 방어구)
 export function attachGear(stickman, equip, clayNormal) {
   if (stickman.gear) {
     stickman.gear.group.parent && stickman.gear.group.parent.remove(stickman.gear.group);
