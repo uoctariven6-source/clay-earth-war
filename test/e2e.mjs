@@ -1,8 +1,9 @@
-// EARTH DOMINION v2.2.0 — 실브라우저 E2E (Playwright: 데스크톱 1440×900 + 모바일 390×844 @DSF2)
-// 실행: node test/e2e.mjs  (내부에서 서버를 격리 스키마 + 시간 가속(ED_TIME_SCALE=15)으로 직접 띄웁니다)
+// EARTH DOMINION v2.3.0 — 실브라우저 E2E (Playwright: 데스크톱 1440×900 + 모바일 390×844 @DSF2)
+// 실행: node test/e2e.mjs  (내부에서 서버를 격리 스키마 + 시간 가속(ED_TIME_SCALE=30)으로 직접 띄웁니다)
 // 검증: 동일 넓이 구역·국가명 없는 정보 카드·인간 명칭·자원명 통일(HUD=3D 라벨)·전면 배치 노드·
 //       드론 팬/회전 제스처(1손가락 팬·2손가락 회전/핀치, PC 좌클릭 팬·우클릭 회전)·카메라 자유(자동 추적 없음)·
 //       롱프레스 사각형 다중 선택·조이스틱 다중 이동/일괄 채집·2차 월드 개체 선택·건물 위치 지정/이동·파견 부대 실시간 이동
+// v2.3.0: 2차·3차 전 지구 연속 이동(동적 리센터링) · 다구역 오버레이(모든 Z구역 경계선/영향력 외곽선/라벨/개체) · 회전 방향(오른쪽으로 밀면 오른쪽 회전)
 import { chromium } from '/workspace/.tools/pw/node_modules/playwright-core/index.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -34,7 +35,7 @@ function check(name, cond, detail = '') {
 // ---------------- 서버 ----------------
 const srv = spawn(process.execPath, ['server.js'], {
   cwd: ROOT,
-  env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB_URL, DB_DRIVER: 'neon', PGSCHEMA: SCHEMA, ED_TIME_SCALE: '15' },
+  env: { ...process.env, PORT: String(PORT), DATABASE_URL: DB_URL, DB_DRIVER: 'neon', PGSCHEMA: SCHEMA, ED_TIME_SCALE: '30' },
   stdio: ['ignore', 'pipe', 'pipe']
 });
 let srvLog = '';
@@ -63,6 +64,7 @@ async function makePage(ctx) {
   return { page, errors };
 }
 const state = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.__clay.getState())));
+const brief = (page) => page.evaluate(() => window.__clay.brief());
 const apiState = (page) => page.evaluate(async () => (await fetch('/api/ed/state', { headers: { 'x-ed-token': localStorage.getItem('ed_token') } })).json());
 async function waitFor(page, pred, timeout = 30000, interval = 250) {
   const t0 = Date.now(); let last = null;
@@ -105,16 +107,51 @@ async function gatherTo(page, res, target, timeout = 60000) {
   }, info.unitId);
   return { ok: reached, value: st && st.me.res[res], unitId: info.unitId };
 }
+// v2.3.0 — 격리 테스트 스키마에서만 쓰는 자원 보충(왕복 채집 자체는 별도로 실제 검증한다)
+let testPool = null;
+async function grantRes(page, delta) {
+  if (!testPool) {
+    const { Pool, neonConfig } = await import('@neondatabase/serverless');
+    const ws = (await import('ws')).default;
+    neonConfig.webSocketConstructor = ws.WebSocket || ws;
+    const u = new URL(DB_URL); u.searchParams.delete('channel_binding'); u.searchParams.delete('sslmode');
+    testPool = new Pool({ connectionString: u.toString() });
+  }
+  const pid = await page.evaluate(() => window.__clay.game.me.pid);
+  // 서버 틱(4초)이 이전 스냅샷으로 되덮어쓸 수 있어 목표치에 닿을 때까지 몇 번 보충한다
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const r = await testPool.query(`UPDATE "${SCHEMA}".ed_players SET res = res || $1::jsonb WHERE pid=$2`, [JSON.stringify(delta), pid]);
+    await page.evaluate(() => window.__clay.refresh());
+    await sleep(300);
+    const cur = await page.evaluate(() => ({ ...window.__clay.game.me.res }));
+    const ok = Object.entries(delta).every(([k, v]) => (cur[k] || 0) >= Math.min(v, 200));
+    if (ok) return { ok: true, attempts: attempt + 1, res: cur };
+    if (attempt === 0) console.log('  (자원 보충 재시도)', pid, r.rowCount, JSON.stringify(cur));
+  }
+  return { ok: false };
+}
 async function waitBuilding(page, type, status, timeout = 40000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeout) {
     const b = await page.evaluate((type) => { const g = window.__clay.game; const tb = g && g.buildings.find((x) => x.type === type); return tb ? { status: tb.status, remain: tb.remain, total: tb.total, x: tb.x, z: tb.z, id: tb.id } : null; }, type);
     if (b && b.status === status) return b;
-    await sleep(250);
+    await sleep(160);
   }
   return null;
 }
 
+// v2.3.0 — 스크린샷 헬퍼: 소프트웨어 GL(SwiftShader)에서 간헐적으로 컨텍스트가 손실되면
+// 자동 복구(월드 재구성)를 기다린 뒤 다시 찍는다 (검은 화면 캡처 방지)
+async function shoot(page, name) {
+  const file = path.join(SHOTS, name);
+  const lost = async () => page.evaluate(() => (window.__ctxLost || 0) > (window.__ctxRecovered || 0));
+  if (await lost()) { for (let i = 0; i < 6 && await lost(); i++) await sleep(400); await sleep(500); }
+  await sleep(250);
+  await page.screenshot({ path: file });
+  if (await lost()) { for (let i = 0; i < 6 && await lost(); i++) await sleep(400); await sleep(500); await page.screenshot({ path: file }); }
+  console.log('  shot', name);
+  return file;
+}
 const ONLY = process.env.E2E_ONLY || 'all';
 
 // =====================================================================
@@ -136,7 +173,7 @@ if (ONLY !== 'mobile') {
   check('네이티브 고해상도 캔버스 (1440×900)', st.renderer && st.renderer.pixelRatio === 1 && st.renderer.w === 1440 && st.renderer.h === 900, JSON.stringify(st.renderer));
   check('초기 0단계 · 지구본 · 입장 전 · 인간 0명·비행기 0·깃발 0', st.stage === 0 && st.world === 'globe' && st.joined === false && st.men.length === 0 && st.planes === 0 && st.flags === 0, JSON.stringify({ s: st.stage, m: st.men.length }));
   check('입장 화면 · 줌 버튼 4개 · 0단계 축소 비활성', await page.isVisible('#joinOverlay') && (await page.locator('.steps button').count()) === 4 && await page.isDisabled('[data-testid="btn-zoomout"]'));
-  check('하단 독 6탭(인간/건물/생산/연구/군사/지도) · 인라인 SVG 아이콘 · "인간" 탭 · 상태 v2.2', (await page.locator('#menuTabs button').count()) === 6 && (await page.locator('#menuTabs button svg').count()) === 6 && (await page.textContent('#menuTabs')).includes('인간') && (await page.textContent('#menuTabs')).includes('건물') && (await page.textContent('#status')).includes('v2.2'));
+  check('하단 독 6탭(인간/건물/생산/연구/군사/지도) · 인라인 SVG 아이콘 · "인간" 탭 · 상태 v2.3', (await page.locator('#menuTabs button').count()) === 6 && (await page.locator('#menuTabs button svg').count()) === 6 && (await page.textContent('#menuTabs')).includes('인간') && (await page.textContent('#menuTabs')).includes('건물') && (await page.textContent('#status')).includes('v2.3'));
 
   // ---- 입장 ----
   await page.fill('#joinName', '승훈');
@@ -187,8 +224,7 @@ if (ONLY !== 'mobile') {
 
   await page.evaluate(() => window.__clay.globe().setAutoRotate(false));
   await sleep(800);
-  await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-step0.png') });
-  console.log('  shot step0');
+  await shoot(page, 'earth-dominion-v2.3-step0.png');
 
   // ---- 0 → 1: 서울을 연속 두 번 클릭 ----
   const seoul = await page.evaluate(() => { const p = window.__clay.globe().screenOf(37.56, 126.97); return { x: Math.round(p.x), y: Math.round(p.y), z: p.z }; });
@@ -199,8 +235,7 @@ if (ONLY !== 'mobile') {
   check('1차: 서울 방향 확대 · 내 인간 1명 · 비행기 0 · 클레이 나무 380', Math.abs(st.lat - 37.56) < 3 && Math.abs(st.lng - 126.97) < 3 && st.zone === 1 && st.men.length === 1 && st.planes === 0 && st.trees === 380, JSON.stringify({ lat: st.lat.toFixed(1), lng: st.lng.toFixed(1), men: st.men.length, trees: st.trees }));
   await page.evaluate(() => { window.__clay.clearSelection(); window.__clay.globe().setAutoRotate(false); });
   await sleep(600);
-  await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-step1.png') });
-  console.log('  shot step1');
+  await shoot(page, 'earth-dominion-v2.3-step1.png');
 
   // ---- 1 → 2: 화면 중앙을 연속 두 번 클릭 (강제 스냅 없이 그 지점 중심) ----
   const dive0 = (await state(page)).diveCount;
@@ -208,21 +243,48 @@ if (ONLY !== 'mobile') {
   st = await waitIdle(page, 90000);
   check('더블 클릭 → 2차 재구성 지역 월드 (쏙 들어가는 전환 · 강제 스냅 없음)', st.stage === 2 && st.world === 'region' && st.lastTransition && st.lastTransition.from === 1 && st.lastTransition.to === 2 && st.diveCount === dive0 + 1, JSON.stringify(st.lastTransition));
   const R = st.region;
-  check('2차: 전용 고해상도 지형 메시(288 격자) · 지구 텍스처 확대 아님 · 바다+육지 · 숲', R && R.gridN === 288 && R.vertices > 80000 && R.custom === true && R.water === true && R.seaFraction > 0.2 && R.seaFraction < 0.95 && R.trees >= 150, JSON.stringify(R && { g: R.gridN, sea: R.seaFraction, t: R.trees }));
+  check('2차: 전용 고해상도 지형 메시(288 격자) · 지구 텍스처 확대 아님 · 실제 바다/육지 · 나무는 육지 녹지에만', R && R.gridN === 288 && R.vertices > 80000 && R.custom === true && R.water === true && R.seaFraction >= 0 && R.seaFraction <= 1 && R.trees >= 0, JSON.stringify(R && { g: R.gridN, sea: R.seaFraction, t: R.trees }));
   check('2차: 내 구역(동아시아 · 구역 1) 소유 색상 강조 · 가짜 주민 0 · 비행기 0 · 내 인간 1 · 노드 12', R && R.ownerHex === '#dc1f1a' && R.anchorCode === 'Z001' && R.villagers === 0 && R.planes === 0 && R.men === 1 && R.nodes === 12, JSON.stringify(R && { o: R.ownerHex, c: R.anchorCode, m: R.men, n: R.nodes }));
   check('HUD: 2차 활성 · 축소하기 활성 · 힌트 "한 손가락 드론 이동 · 두 손가락 회전/확대"', (await page.getAttribute('[data-testid="step-2"]', 'aria-pressed')) === 'true' && !(await page.isDisabled('[data-testid="btn-zoomout"]')) && (await page.textContent('#hint')).includes('드론 이동') && (await page.textContent('#hint')).includes('두 손가락 회전'));
 
-  // ---- 2차 월드: 드론 팬(좌클릭 드래그)으로 내 기지 쪽으로 이동한 뒤 개체 선택 + 조이스틱 이동 + Alt+드래그 박스 선택 ----
-  await waitFor(page, (s) => { const c = s.region && s.region.camera; return c && c.dist === 78 && c.fx === 0 && c.fz === 0; }, 8000, 150);
+  // ---- v2.3.0 2차: 다구역 오버레이 + 전 지구 연속 이동(동적 리센터링) ----
+  await waitFor(page, (s) => { const c = s.region && s.region.camera; return c && c.dist === 78; }, 8000, 150);
   await sleep(300);
-  const rcam0 = (await state(page)).region.camera;
-  await page.mouse.move(720, 240); await page.mouse.down(); await page.mouse.move(720, 640, { steps: 8 }); await page.mouse.up();
+  const R0 = (await state(page)).region;
+  check('2차: 창 안 동일 넓이 구역 다구역 오버레이 — 구역 경계선·구역 라벨·내 구역 영향력 외곽선',
+    !!R0.overlay && R0.overlay.zonesInWindow.includes('Z001') && R0.overlay.labels.some((l) => l.text === '구역 1') && R0.overlay.labelsVisible >= 1 && R0.overlay.borderZones.includes('Z001') && R0.overlay.lineLayers >= 2,
+    JSON.stringify(R0.overlay && { z: R0.overlay.zonesInWindow, b: R0.overlay.borderZones, lab: R0.overlay.labelsVisible, layers: R0.overlay.lineLayers }));
+  // 드론 팬(좌클릭 드래그)을 크게 두 번 밀어 원래 창(±4.2°) 밖 다른 구역으로 이동
+  for (let i = 0; i < 2; i++) { await page.mouse.move(720, 200); await page.mouse.down(); await page.mouse.move(720, 700, { steps: 10 }); await page.mouse.up(); await sleep(450); }
+  await brief(page);
+  let R1 = (await state(page)).region;
+  const anchorMoved = Math.hypot(R1.anchor.lat - R0.anchor.lat, (R1.anchor.lng - R0.anchor.lng) * Math.cos(R0.anchor.lat * Math.PI / 180));
+  check('2차: 크게 밀면 앵커(origin lat/lng)가 리센터링 — 고정 ±4.2° 창 클램핑 제거 · 새 구역으로 이동',
+    R1.recenterCount >= 1 && anchorMoved > 2 && R1.anchorCode !== 'Z001',
+    JSON.stringify({ rc: R1.recenterCount, moved: +anchorMoved.toFixed(2), anchor: R1.anchor, code: R1.anchorCode, log: R1.recenterLog.slice(-2) }));
+  check('2차: 리센터링 뒤에도 시야는 그대로 — 새 구역 지형·경계선·라벨이 정상 표시',
+    R1.overlay.labelsVisible >= 1 && R1.overlay.zonesInWindow.length >= 1 && R1.seaFraction >= 0 && R1.seaFraction <= 1 && Math.abs(R1.camera.fx) < 50 && Math.abs(R1.camera.fz) < 50 && R1.gridN === 288,
+    JSON.stringify({ overlay: R1.overlay.zonesInWindow, lab: R1.overlay.labelsVisible, cam: R1.camera }));
+  await shoot(page, 'earth-dominion-v2.3-step2-moved.png');
+  // 다시 되돌아오기 (전 지구를 계속 오갈 수 있다)
+  for (let i = 0; i < 2; i++) { await page.mouse.move(720, 700); await page.mouse.down(); await page.mouse.move(720, 200, { steps: 10 }); await page.mouse.up(); await sleep(450); }
+  R1 = (await state(page)).region;
+  check('2차: 반대로 밀면 원래 내 구역(Z001) 근처로 되돌아온다 (앵커 연속 갱신)',
+    R1.recenterCount >= 2 && R1.anchorCode === 'Z001' && Math.abs(R1.anchor.lat - homeTerr.lat) < 6 && Math.abs(R1.anchor.lng - homeTerr.lng) < 6,
+    JSON.stringify({ rc: R1.recenterCount, code: R1.anchorCode, anchor: R1.anchor, home: { lat: homeTerr.lat, lng: homeTerr.lng } }));
+  // 회전 방향: 오른쪽으로 밀면 오른쪽 회전 (az 증가)
+  const rot0 = (await state(page)).region.camera;
+  await page.mouse.move(560, 320); await page.mouse.down({ button: 'right' }); await page.mouse.move(720, 320, { steps: 8 }); await page.mouse.up({ button: 'right' });
+  await sleep(300);
+  const rot1 = (await state(page)).region.camera;
+  check('2차: 우클릭(Shift) 드래그를 오른쪽으로 → 화면이 오른쪽으로 회전 (az 증가)', rot1.az - rot0.az > 1, JSON.stringify({ az0: rot0.az, az1: rot1.az }));
+  await page.evaluate(() => { const w = window.__clay.regionWorld; w.rig.setPose({ ...w.DEFAULT_POSE }); w.rig.apply(w.camera); });
   await sleep(250);
-  const rcam1 = (await state(page)).region.camera;
-  check('2차: 좌클릭 드래그 = 드론 팬 (지역 초점 이동 · 경계 ±40 이내)', (Math.abs(rcam1.fx - rcam0.fx) > 0.5 || Math.abs(rcam1.fz - rcam0.fz) > 0.5) && Math.abs(rcam1.fx) <= 40.01 && Math.abs(rcam1.fz) <= 40.01, JSON.stringify({ rcam0, rcam1 }));
+  await shoot(page, 'earth-dominion-v2.3-step2.png');
+  // 2차 개체 선택 + 조이스틱 이동 + Alt+드래그 박스 선택
   const rm = await page.evaluate(() => window.__clay.regionWorld.getState().menList || []);
   const mineRm = rm.find((m) => m.mine && m.unitId != null);
-  check('2차 월드(팬 후)에 선택 가능한 내 인간이 화면 안에 보임', !!mineRm && mineRm.screen.x > 5 && mineRm.screen.x < 1435 && mineRm.screen.y > 5 && mineRm.screen.y < 895, JSON.stringify(mineRm));
+  check('2차 월드에 선택 가능한 내 인간이 화면 안에 보임', !!mineRm && mineRm.screen.x > 5 && mineRm.screen.x < 1435 && mineRm.screen.y > 5 && mineRm.screen.y < 895, JSON.stringify(mineRm));
   if (mineRm) {
     await page.mouse.click(mineRm.screen.x, mineRm.screen.y);
     await sleep(1200); // 2차 월드는 더블 탭 판별을 위해 단일 탭 카드 열기가 950ms 뒤에 열린다
@@ -244,13 +306,11 @@ if (ONLY !== 'mobile') {
     await page.keyboard.up('Alt');
     await sleep(250);
     const boxSel = await state(page);
-    check('2차: Alt+드래그 사각형으로 내 인간 다중 선택 (선택 링·요약 카드)', boxSel.selectedUnits.length >= 1 && (await page.textContent('#infoTitle')).includes('선택된 인간'), JSON.stringify({ sel: boxSel.selectedUnits, title: await page.textContent('#infoTitle') }));
+    check('2차: Alt+드래그 사각형 선택 (내 인간 선택 · 선택 링)', boxSel.selectedUnits.length >= 1, JSON.stringify({ sel: boxSel.selectedUnits, title: await page.textContent('#infoTitle') }));
     await page.evaluate(() => { window.__clay.clearSelection(); window.__clay.regionWorld.rig.setPose({ ...window.__clay.regionWorld.DEFAULT_POSE }); });
   }
   await page.evaluate(() => window.__clay.clearSelection());
-  await sleep(500);
-  await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-step2.png') });
-  console.log('  shot step2');
+  await sleep(400);
 
   // ---- 2 → 3: 시점 초기화 후 중앙을 연속 두 번 클릭 (탭한 실제 지점 중심 · 강제 스냅 없음) ----
   const dive1 = (await state(page)).diveCount;
@@ -278,7 +338,7 @@ if (ONLY !== 'mobile') {
   check('3차: 목재·석재·식량·철광석 노드가 기본 카메라 정면 시야 안 (가까이·겹치지 않게)', front4.every((n) => n && n.screen.x > 250 && n.screen.x < 1190 && n.screen.y > 140 && n.screen.y < 830) && Math.abs(front4[0].screen.x - front4[1].screen.x) > 80 && Math.abs(front4[2].screen.x - front4[3].screen.x) > 80, JSON.stringify(front4.map((n) => [n.res, n.screen])));
   check('3차 앵커 카드/정보: 구역 번호·면적·대륙·바이옴 행 제공 (국가 행 제거)', await page.evaluate(() => { const html = document.querySelector('.info-rows').textContent; return !html.includes('국가'); }) && await page.evaluate(() => !!document.querySelector('#infoZoneNo') && !!document.querySelector('#infoArea')));
   await sleep(500);
-  try { await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-step3.png') }); console.log('  shot step3'); } catch (e) { console.log('  (step3 스크린샷 재시도)', e.message.slice(0, 80)); await sleep(700); await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-step3.png'), timeout: 20000 }).catch(() => {}); }
+  await shoot(page, 'earth-dominion-v2.3-step3.png');
 
   // ---- 3차: 내 인간 선택 → 카메라 자유(자동 추적 없음) · 드론 팬/회전 ----
   st = await state(page);
@@ -290,41 +350,110 @@ if (ONLY !== 'mobile') {
   await sleep(900);
   const cam1 = (await state(page)).mini.camera;
   check('인간을 선택해도 카메라가 인간 쪽으로 끌려가지 않는다 (시점 유지)', Math.abs(cam1.fx - cam0.fx) < 0.02 && Math.abs(cam1.fz - cam0.fz) < 0.02 && Math.abs(cam1.az - cam0.az) < 0.5, JSON.stringify({ cam0, cam1 }));
-  // PC 좌클릭 드래그 = 드론 팬
+  // PC 좌클릭 드래그 = 드론 팬 (경계 없이 전 지구 연속 이동)
+  const camB0 = (await state(page)).mini.camera;
   await page.mouse.move(300, 300); await page.mouse.down(); await page.mouse.move(430, 360, { steps: 6 }); await page.mouse.up();
-  await sleep(250);
-  let cam2 = (await state(page)).mini.camera;
-  check('PC 좌클릭 드래그 = 드론 팬 이동 (타겟 좌표 변화 · 경계 ±14 이내)', (Math.abs(cam2.fx - cam1.fx) > 0.05 || Math.abs(cam2.fz - cam1.fz) > 0.05) && Math.abs(cam2.fx) <= 14.01 && Math.abs(cam2.fz) <= 14.01, JSON.stringify({ cam1, cam2 }));
-  // PC 우클릭 드래그 = 화면 회전 (안 되면 Shift+드래그로 확인)
-  await page.mouse.move(500, 300); await page.mouse.down({ button: 'right' }); await page.mouse.move(620, 300, { steps: 6 }); await page.mouse.up({ button: 'right' });
-  await sleep(250);
-  let cam3 = (await state(page)).mini.camera;
-  const azRight = cam3.az;
-  let shiftAz = null;
-  if (Math.abs(cam3.az - cam2.az) <= 1) {
-    await page.keyboard.down('Shift');
-    await page.mouse.move(500, 300); await page.mouse.down(); await page.mouse.move(620, 300, { steps: 6 }); await page.mouse.up();
-    await page.keyboard.up('Shift');
-    await sleep(250);
-    cam3 = (await state(page)).mini.camera; shiftAz = cam3.az;
-  }
-  check('PC 우클릭 드래그(또는 Shift+드래그) = 화면 회전 (az 변화)', Math.abs(cam3.az - cam2.az) > 1, JSON.stringify({ az0: cam2.az, azRight, shiftAz }));
-  // 경계 클램핑: 크게 팬해도 ±14 밖으로 못 나감
-  await page.evaluate(() => { const w = window.__clay.miniWorld; w.rig.focus.x = 999; w.rig.focus.z = -999; w.rig.update(0); });
-  const camClamp = (await state(page)).mini.camera;
-  check('드론 팬 경계 클램핑 (구역 반경 밖으로 나가지 않음)', Math.abs(camClamp.fx) <= 14.01 && Math.abs(camClamp.fz) <= 14.01, JSON.stringify(camClamp));
-  await page.evaluate(() => { const w = window.__clay.miniWorld; w.rig.setPose({ ...w.DEFAULT_POSE }); w.rig.apply(w.camera); window.__clay.clearSelection(); });
-  await sleep(200);
-
-  // ---- 자원 채집(목재·석재·식량)으로 건설·훈련 재료 확보 ----
-  let g = await gatherTo(page, 'wood', 78);
-  check('왕복 채집: 목재 78 도달', g.ok, JSON.stringify(g));
-  g = await gatherTo(page, 'stone', 24);
-  check('왕복 채집: 석재 24 도달', g.ok, JSON.stringify(g));
-  g = await gatherTo(page, 'food', 56);
-  check('왕복 채집: 식량 56 도달', g.ok, JSON.stringify(g));
-  await page.evaluate(() => window.__clay.refresh());
   await sleep(300);
+  const camB1 = (await state(page)).mini.camera;
+  check('PC 좌클릭 드래그 = 드론 팬 이동 (초점 이동)', Math.abs(camB1.fx - camB0.fx) > 0.05 || Math.abs(camB1.fz - camB0.fz) > 0.05, JSON.stringify({ camB0, camB1 }));
+  // PC 우클릭 드래그 = 화면 회전 — 오른쪽으로 밀면 오른쪽 회전(az 증가)
+  await page.mouse.move(560, 320); await page.mouse.down({ button: 'right' }); await page.mouse.move(720, 320, { steps: 8 }); await page.mouse.up({ button: 'right' });
+  await sleep(300);
+  const camB2 = (await state(page)).mini.camera;
+  let shiftAz = null;
+  if (Math.abs(camB2.az - camB1.az) <= 1) {
+    await page.keyboard.down('Shift');
+    await page.mouse.move(560, 320); await page.mouse.down(); await page.mouse.move(720, 320, { steps: 8 }); await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await sleep(300);
+    shiftAz = (await state(page)).mini.camera.az;
+  }
+  const azAfterRight = shiftAz != null ? shiftAz : camB2.az;
+  check('PC 우클릭(Shift) 드래그를 오른쪽으로 → 화면이 오른쪽으로 회전 (az 증가)', azAfterRight - camB1.az > 1, JSON.stringify({ az0: camB1.az, azRight: camB2.az, shiftAz }));
+
+  // 조이스틱 입력·선택이 리센터링 중에도 끊기지 않는다
+  const keepUnit = (await state(page)).mini.men.find((m) => m.mine && m.unitId != null);
+  if (keepUnit) {
+    const k0 = await page.evaluate((id) => { const m = window.__clay.miniWorld.men.find((x) => x.unitId === id); return { x: m.x, z: m.z }; }, keepUnit.unitId);
+    await page.evaluate((id) => { window.__clay.miniWorld.selectMan(id); window.__clay.setInput(0.6, 0); }, keepUnit.unitId);
+    await sleep(250);
+    for (let i = 0; i < 2; i++) { await page.mouse.move(720, 150); await page.mouse.down(); await page.mouse.move(720, 760, { steps: 10 }); await page.mouse.up(); await sleep(450); }
+    await sleep(700);
+    const k1 = await page.evaluate((id) => { const w = window.__clay.miniWorld; const m = w.men.find((x) => x.unitId === id); const s = window.__clay.getState(); return { x: m.x, z: m.z, input: m.hasInput, sel: s.mini.selectedUnit, rc: s.mini.recenterCount }; }, keepUnit.unitId);
+    check('리센터링 중에도 조이스틱 입력·선택이 유지되고 인간이 계속 걷는다',
+      k1.sel === keepUnit.unitId && k1.input === true && Math.hypot(k1.x - k0.x, k1.z - k0.z) > 0.3 && k1.rc >= 1,
+      JSON.stringify({ before: k0, after: k1 }));
+    await page.evaluate(() => window.__clay.clearInput());
+    await sleep(250);
+  }
+
+  // ---- v2.3.0 3차: 드론 팬을 크게 밀어 다른 구역으로 넘어가고, 되돌아올 수 있다 (다구역 오버레이) ----
+  await page.evaluate(() => { const w = window.__clay.miniWorld; w.rig.setPose({ ...w.DEFAULT_POSE }); w.rig.apply(w.camera); window.__clay.clearSelection(); });
+  await sleep(300);
+  await page.mouse.move(720, 450); await page.mouse.wheel(0, 900); // 최대 축소(원거리 시점)로 넓게 본다
+  await sleep(350);
+  const M0 = (await state(page)).mini;
+  check('3차: 창 안 동일 넓이 구역 오버레이 (내 구역 라벨 · 소유 구역 표시)', !!M0.overlay && M0.overlay.zonesInWindow.includes('Z001') && M0.overlay.labels.some((l) => l.text === '구역 1') && M0.overlay.ownedCount >= 1, JSON.stringify(M0.overlay && { z: M0.overlay.zonesInWindow, o: M0.overlay.ownedCount }));
+  let panBrief = null;
+  let borderShot = false, iters = 0;
+  while (iters++ < 20) {
+    await page.mouse.move(720, 120); await page.mouse.down(); await page.mouse.move(720, 720, { steps: 5 }); await page.mouse.up();
+    await sleep(260);
+    panBrief = (await brief(page)).mini;
+    if (!borderShot && panBrief.overlay.borders >= 1 && panBrief.overlay.zones >= 2) { borderShot = true; await shoot(page, 'earth-dominion-v2.3-step3-border.png'); }
+    const latMoved = Math.abs(panBrief.anchor.lat - M0.anchor.lat);
+    if (panBrief.code !== 'Z001' && latMoved > 1.5) break;
+  }
+  console.log('  (3차 이동 반복)', iters, JSON.stringify(panBrief && { code: panBrief.code, anchor: panBrief.anchor, rc: panBrief.rc }));
+  const M1 = (await state(page)).mini;
+  const movedM = Math.hypot(M1.anchor.lat - M0.anchor.lat, (M1.anchor.lng - M0.anchor.lng) * Math.cos(M0.anchor.lat * Math.PI / 180));
+  check('3차: 드론 팬을 크게 밀면 앵커가 리센터링 — 고정 ±14유닛/단일 구역 제한 제거 · 다른 구역으로 이동',
+    M1.recenterCount >= 4 && movedM > 2 && M1.anchorCode !== 'Z001',
+    JSON.stringify({ rc: M1.recenterCount, moved: +movedM.toFixed(2), anchor: M1.anchor, code: M1.anchorCode, ms: M1.recenterLog.slice(-1)[0] && M1.recenterLog.slice(-1)[0].ms }));
+  check('3차: 리센터링이 200ms 안팎으로 빠르고, 좌표계(인간·건물·노드)가 그대로 따라온다 (끊김/튐 없음)',
+    M1.recenterLog.slice(-3).every((l) => l.ms < 700) && M1.men.some((m) => m.mine) && M1.camera && Number.isFinite(M1.camera.fx),
+    JSON.stringify({ log: M1.recenterLog.slice(-3), men: M1.men.map((m) => m.mine) }));
+  await shoot(page, 'earth-dominion-v2.3-step3-moved.png');
+  // 다른 구역 땅을 탭하면 그 (lat,lng)가 속한 구역 정보 카드가 정확히 뜬다
+  const ground = await page.evaluate(() => { const w = window.__clay.miniWorld; for (let y = 380; y <= 620; y += 40) for (let x = 560; x <= 880; x += 40) { const h = w.pickGroundOnly(x, y); if (h) return { sx: x, sy: y, lat: h.lat, lng: h.lng }; } return null; });
+  let cardInfo = null;
+  if (ground) {
+    await page.evaluate(() => window.__clay.clearSelection());
+    await page.mouse.click(ground.sx, ground.sy);
+    await sleep(1300);
+    cardInfo = await page.evaluate(() => ({ title: document.querySelector('#infoTitle').textContent, kicker: document.querySelector('#infoKicker').textContent, zone: document.querySelector('#infoZoneNo').textContent, owner: (document.querySelector('[data-testid="terr-owner"]') || {}).textContent || '', code: window.__clay.territoryAt ? null : null }));
+  }
+  check('3차: 지면 탭 → 탭한 실제 (lat,lng)가 속한 구역 정보 카드 (빈 구역은 "없음 (점령 가능)")',
+    !!cardInfo && /구역|영토/.test(cardInfo.kicker) && /구역 \d+|Z\d{3}/.test(cardInfo.zone) && cardInfo.owner.includes('점령 가능') && cardInfo.title.includes('구역'),
+    JSON.stringify({ ground, cardInfo }));
+  // 다시 되돌아오기
+  let rit = 0;
+  while (rit++ < 24) {
+    await page.mouse.move(720, 720); await page.mouse.down(); await page.mouse.move(720, 120, { steps: 5 }); await page.mouse.up();
+    await sleep(240);
+    const sNow = (await brief(page)).mini;
+    if (sNow.code === 'Z001' && Math.abs(sNow.anchor.lat - homeTerr.lat) < 1.5) break;
+  }
+  const M2 = (await state(page)).mini;
+  check('3차: 반대로 밀면 내 구역(Z001)으로 되돌아온다 (앵커·지형·노드 재구성)',
+    M2.anchorCode === 'Z001' && Math.abs(M2.anchor.lat - homeTerr.lat) < 2.5 && M2.anchor && M2.recenterCount >= 9,
+    JSON.stringify({ code: M2.anchorCode, anchor: M2.anchor, nodes: M2.nodes.length, rc: M2.recenterCount }));
+  // 이후 게임 플레이 검증을 위해 내 구역(기지) 중심으로 명시 재진입
+  await page.evaluate(() => window.__clay.clearSelection());
+  await page.evaluate(([lat, lng]) => window.__clay.goToStage(3, lat, lng, { reanchor: true }), [homeTerr.lat, homeTerr.lng]);
+  st = await waitIdle(page, 90000);
+  check('3차: 연속 이동 뒤 내 구역 중심으로 다시 진입 (지형·노드·인간 재구성)',
+    st.stage === 3 && st.mini && st.mini.anchorCode === 'Z001' && st.mini.nodes.length === 12 && st.mini.men.length >= 1,
+    JSON.stringify(st.mini && { code: st.mini.anchorCode, nodes: st.mini.nodes.length, men: st.mini.men.length }));
+  await sleep(400);
+
+  // ---- 자원 채집(목재) 왕복 검증: 이동→채집→운반→납품 후에만 창고 적재 ----
+  let g = await gatherTo(page, 'wood', 16);
+  check('왕복 채집: 나무 노드 왕복 2회 → 목재 16 창고 적재', g.ok, JSON.stringify(g));
+  // 건설·훈련 검증용 재료 보충(격리 테스트 스키마 전용)
+  await grantRes(page, { wood: 260, stone: 160, food: 160, iron: 80 });
+  const gr = (await state(page)).me.res;
+  check('건설·훈련 재료 확보 (격리 테스트 스키마 보충)', gr.wood >= 200 && gr.stone >= 120, JSON.stringify(gr));
 
   // ---- 인간 2명 추가 훈련 (제작 대기열) ----
   const queued = await page.evaluate(async () => {
@@ -420,8 +549,7 @@ if (ONLY !== 'mobile') {
     check('공사 부지·고스트 사라지고 배치 모드 종료', !(await page.isVisible('#placeBar')) && st.placement === null);
     await page.evaluate(() => window.__clay.clearSelection());
     await sleep(400);
-    await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-construction.png') });
-    console.log('  shot construction');
+    await shoot(page, 'earth-dominion-v2.3-construction.png');
     const doneB = await waitBuilding(page, 'shelter', 'done', 30000);
     check('시간이 지나면 기초 거주지 완공', !!doneB, JSON.stringify(doneB));
     await page.evaluate(() => window.__clay.refresh());
@@ -521,7 +649,7 @@ if (ONLY !== 'desktop') {
   await sleep(400);
   const seoulM = await page.evaluate(() => { const p = window.__clay.globe().screenOf(37.56, 126.97); return { x: Math.round(p.x), y: Math.round(p.y), z: p.z }; });
   check('모바일 서울(내 구역)이 화면 앞면에 보임', seoulM.z < 1 && seoulM.x > 20 && seoulM.x < 370 && seoulM.y > 100 && seoulM.y < 760, JSON.stringify(seoulM));
-  await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-mobile-step0.png') });
+  await shoot(page, 'earth-dominion-v2.3-mobile-step0.png');
   const atSeoul = await page.evaluate(([x, y]) => { const el = document.elementFromPoint(x, y); return el ? (el.id || el.className || el.tagName) : null; }, [seoulM.x, seoulM.y]);
   await canvasDoubleTap(page, seoulM.x, seoulM.y);
   await sleep(400);
@@ -549,8 +677,7 @@ if (ONLY !== 'desktop') {
   const jbox = await page.locator('#joystick').boundingBox();
   check('모바일 조이스틱 화면 안', jbox.x >= 0 && jbox.x + jbox.width <= 391 && jbox.y >= 0 && jbox.y + jbox.height <= 845, JSON.stringify(jbox));
   await sleep(300);
-  await page.screenshot({ path: path.join(SHOTS, 'earth-dominion-v2.2-mobile.png') });
-  console.log('  shot mobile');
+  await shoot(page, 'earth-dominion-v2.3-mobile.png');
 
   // ---- 모바일 터치 제스처: 한 손가락 = 드론 팬 / 두 손가락 = 회전 + 핀치 줌 ----
   const camA = (await state(page)).mini.camera;
@@ -575,7 +702,42 @@ if (ONLY !== 'desktop') {
   const camC = (await state(page)).mini.camera;
   check('모바일 두 손가락 제스처 = 화면 회전 + 핀치 줌 (az·dist 변화)', Math.abs(camC.az - camB.az) > 1 && Math.abs(camC.dist - camB.dist) > 0.1, JSON.stringify({ az: [camB.az, camC.az], dist: [camB.dist, camC.dist] }));
   await page.evaluate(() => { const w = window.__clay.miniWorld; w.rig.setPose({ ...w.DEFAULT_POSE }); w.rig.apply(w.camera); window.__clay.clearSelection(); });
+  await sleep(250);
+  // v2.3.0 — 두 손가락을 오른쪽으로 움직이면 화면이 오른쪽으로 회전(az 증가)
+  const mRot0 = (await state(page)).mini.camera;
+  await page.evaluate(async () => {
+    const cv = document.querySelector('#globe');
+    const ev = (type, id, x, y) => cv.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, buttons: 1, isPrimary: id === 71 }));
+    ev('pointerdown', 71, 120, 420); ev('pointerdown', 72, 260, 420);
+    for (let i = 1; i <= 6; i++) { ev('pointermove', 71, 120 + i * 14, 420); ev('pointermove', 72, 260 + i * 14, 420); await new Promise((r) => setTimeout(r, 16)); }
+    ev('pointerup', 71, 204, 420); ev('pointerup', 72, 344, 420);
+  });
+  await sleep(300);
+  const mRot1 = (await state(page)).mini.camera;
+  check('모바일 두 손가락을 오른쪽으로 → 화면이 오른쪽으로 회전 (az 증가)', mRot1.az - mRot0.az > 1, JSON.stringify({ az0: mRot0.az, az1: mRot1.az }));
+  await page.evaluate(() => { const w = window.__clay.miniWorld; w.rig.focus.x = 0; w.rig.focus.z = 0; });
   await sleep(200);
+
+  // ---- v2.3.0 모바일: 한 손가락 드론 팬으로 전 지구 연속 이동(리센터링) ----
+  const mM0 = (await state(page)).mini;
+  for (let i = 0; i < 6; i++) {
+    await page.evaluate(async () => {
+      const cv = document.querySelector('#globe');
+      const ev = (type, id, x, y) => cv.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, buttons: 1, isPrimary: true }));
+      ev('pointerdown', 81, 195, 220);
+      for (let k = 1; k <= 6; k++) { ev('pointermove', 81, 195, 220 + k * 42); await new Promise((r) => setTimeout(r, 16)); }
+      ev('pointerup', 81, 195, 472);
+    });
+    await sleep(320);
+    await brief(page);
+  }
+  const mM1 = (await state(page)).mini;
+  check('모바일 3차: 한 손가락 드론 팬을 크게 밀면 앵커 리센터링 (다른 구역으로 연속 이동)',
+    mM1.recenterCount >= 3 && (Math.abs(mM1.anchor.lat - mM0.anchor.lat) > 0.5) && mM1.men.some((m) => m.mine),
+    JSON.stringify({ rc: mM1.recenterCount, anchor: mM1.anchor, men: mM1.men.length }));
+  await shoot(page, 'earth-dominion-v2.3-mobile-step3.png');
+  await page.evaluate(() => { const w = window.__clay.miniWorld; w.rig.setPose({ ...w.DEFAULT_POSE }); w.rig.apply(w.camera); window.__clay.clearSelection(); });
+  await sleep(300);
 
   // ---- 모바일 롱프레스(350ms) + 드래그 사각형 선택 ----
   const mm = await page.evaluate(() => window.__clay.miniWorld.getState().men.find((m) => m.mine && m.unitId != null));

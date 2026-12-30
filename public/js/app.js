@@ -14,7 +14,55 @@ const $ = (s) => document.querySelector(s);
 const canvas = $('#globe');
 let contextLostCount = 0;
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); contextLostCount++; window.__ctxLost = contextLostCount; showToastSafe('그래픽 메모리가 부족해 장면을 다시 불러옵니다…', 2500); }, false);
-canvas.addEventListener('webglcontextrestored', () => { window.__ctxRestored = (window.__ctxRestored || 0) + 1; }, false);
+canvas.addEventListener('webglcontextrestored', () => { window.__ctxRestored = (window.__ctxRestored || 0) + 1; recoverAfterContextLoss(); }, false);
+// v2.3.0 — 컨텍스트 손실 뒤에는 현재 월드를 새로 빚어 확실히 복구한다(검은 화면 방지)
+let recovering = false;
+let ctxRecoverTrials = 0;
+async function recoverAfterContextLoss() {
+  if (recovering || !renderer) return;
+  const gl = renderer.getContext();
+  if (gl && gl.isContextLost && gl.isContextLost()) return; // 아직 손실 상태 — 복구 이벤트/감시자가 다시 시도한다
+  recovering = true;
+  try {
+    await sleep(120);
+    // 컨텍스트 손실 뒤에는 지형 텍스처(클레이 요철/얼룩)가 다시 올라가지 않는 경우가 있어 새로 만든다
+    if (textures) {
+      const prevTex = textures;
+      const maxAniso = renderer.capabilities.getMaxAnisotropy();
+      textures = {
+        sculptNormal: makeSculptNormalTexture(quality === 'low' ? 256 : 512, 4243, maxAniso),
+        mottle: makeMottleTexture(256, 79, maxAniso),
+        clayNormal: makeClayNormalTexture(256)
+      };
+      setTimeout(() => { try { for (const t of Object.values(prevTex)) if (t && t.dispose) t.dispose(); } catch (_) {} }, 400);
+    }
+    if (activeKind === 'mini' && miniWorld) {
+      const a = { lat: miniWorld.anchor.lat, lng: miniWorld.anchor.lng };
+      const pose = { focus: { x: miniWorld.rig.focus.x, z: miniWorld.rig.focus.z }, dist: miniWorld.rig.dist, az: miniWorld.rig.az, el: miniWorld.rig.el };
+      disposeMini();
+      await ensureMini(a);
+      if (miniWorld) { miniWorld.rig.setPose(pose); miniWorld.rig.enabled = true; miniWorld.rig.apply(miniWorld.camera); }
+    } else if (activeKind === 'region' && regionWorld) {
+      const a = { lat: regionWorld.anchor.lat, lng: regionWorld.anchor.lng };
+      const pose = { focus: { x: regionWorld.rig.focus.x, z: regionWorld.rig.focus.z }, dist: regionWorld.rig.dist, az: regionWorld.rig.az, el: regionWorld.rig.el };
+      disposeRegion();
+      await ensureRegion(a);
+      if (regionWorld) { regionWorld.rig.setPose(pose); regionWorld.rig.enabled = true; regionWorld.rig.apply(regionWorld.camera); }
+    } else if (globe) {
+      globe.resize();
+      applyAspect(globe.camera);
+    }
+    renderOnce();
+    window.__ctxRecovered = (window.__ctxRecovered || 0) + 1;
+  } catch (e) { console.error('[ctx] recover failed', e); }
+  finally { recovering = false; }
+}
+// v2.3.0 — 복구 이벤트를 놓쳐도 스스로 되살아나도록 감시 (검은 화면 방지, 최대 4회)
+setInterval(() => {
+  if (!renderer || recovering) return;
+  const lost = window.__ctxLost || 0, rec = window.__ctxRecovered || 0;
+  if (lost > rec && ctxRecoverTrials < 4) { ctxRecoverTrials++; recoverAfterContextLoss(); }
+}, 2500);
 function showToastSafe(msg, ms) { try { const el = document.querySelector('#toast'); if (el) { el.textContent = msg; el.className = 'toast err'; el.hidden = false; setTimeout(() => { el.hidden = true; }, ms || 2400); } } catch (_) {} }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
@@ -69,6 +117,7 @@ let lastTransition = null;
 const transitionsLog = [];
 
 let polys = new Map();         // territory code -> {rings, bbox}
+let zoneList = [];             // v2.3.0 — 동일 넓이 구역 200개 원본(경계선·라벨 오버레이용)
 let terrInfoCache = new Map();
 let ownershipSig = '';
 let cardTarget = null;         // {type:'point'|'man', lat,lng, code}
@@ -105,6 +154,7 @@ let zoneMeta = new Map();    // code -> equal_zones.json 구역 정보(면적·�
 function buildPolyIndex(zonesData) {
   const out = new Map();
   zoneMeta = new Map();
+  zoneList = zonesData.zones || [];
   for (const z of zonesData.zones || []) {
     out.set(z.code, { rings: z.rings, bbox: z.bbox, name: z.name });
     zoneMeta.set(z.code, z);
@@ -221,14 +271,8 @@ function applyGameState(st) {
     checkOwnerStaleness();
   }
   // 월드에 유닛/건물 반영
-  if (regionWorld && regionAnchor) {
-    const terr = territoryFor(regionAnchor.lat, regionAnchor.lng);
-    regionWorld.applyState(st, terr);
-  }
-  if (miniWorld && miniAnchor) {
-    const terr = territoryFor(miniAnchor.lat, miniAnchor.lng);
-    miniWorld.applyState(st, terr);
-  }
+  if (regionWorld) regionWorld.applyState(st);
+  if (miniWorld) miniWorld.applyState(st);
   // 카드/시트 갱신
   if (cardTarget && !$('#infoCard').hidden) refreshCardTerritory();
   if (cardTarget && cardTarget.type === 'man' && !$('#infoCard').hidden) updateManStatusUi();
@@ -244,17 +288,8 @@ function ownerSigOf(kind) {
   return '';
 }
 function checkOwnerStaleness() {
-  if (!gameState) return;
-  if (regionWorld && regionWorld.anchorCode !== undefined) {
-    const t = gameState.territories.find((x) => x.code === regionWorld.anchorCode);
-    const hex = t && t.owner ? t.owner.colorHex : null;
-    if (hex !== regionWorld.ownerHex) { disposeRegion(); }
-  }
-  if (miniWorld && miniWorld.anchorCode !== undefined) {
-    const t = gameState.territories.find((x) => x.code === miniWorld.anchorCode);
-    const hex = t && t.owner ? t.owner.colorHex : null;
-    if (hex !== miniWorld.ownerHex) { disposeMini(); }
-  }
+  // v2.3.0 — 소유권 변경은 2차·3차 월드의 다구역 오버레이/점령 색 채움(applyState → refreshOwnership)이
+  // 월드를 버리지 않고 실시간으로 반영한다. (연속 이동 중 월드 재생성으로 인한 튐 방지)
 }
 function ownerAtLatLng(lat, lng) {
   if (!gameState) return null;
@@ -294,32 +329,31 @@ function ownerInfoFor(anchor) {
   const owner = info.hex ? { hex: info.hex, inside: insideFn(info.code) } : null;
   return { owner, code: info.code, terr: info.territory };
 }
+function normAnchor(a) {
+  return { lat: clamp(a.lat, -82, 82), lng: ((a.lng + 180) % 360 + 360) % 360 - 180 };
+}
 async function ensureRegion(anchor) {
-  const oi = ownerInfoFor(anchor);
-  if (regionWorld && Math.abs(regionWorld.anchor.lat - anchor.lat) < 0.04 && Math.abs(regionWorld.anchor.lng - anchor.lng) < 0.04 && regionWorld.ownerHex === (oi.owner ? oi.owner.hex : null)) {
+  const a = normAnchor(anchor);
+  if (regionWorld && Math.abs(regionWorld.anchor.lat - a.lat) < 0.04 && Math.abs(regionWorld.anchor.lng - a.lng) < 0.04) {
     return regionWorld;
   }
   disposeRegion();
-  regionWorld = buildRegionWorld({ renderer, quality, anchor: { lat: anchor.lat, lng: anchor.lng }, earth, textures, owner: oi.owner });
-  regionWorld.ownerHex = oi.owner ? oi.owner.hex : null;
-  regionWorld.anchorCode = oi.code;
-  regionAnchor = { lat: anchor.lat, lng: anchor.lng };
-  if (gameState) regionWorld.applyState(gameState, oi.terr);
+  regionWorld = buildRegionWorld({ renderer, quality, anchor: a, earth, textures, zones: zoneList });
+  regionAnchor = regionWorld.anchor; // 살아 있는 앵커 객체(리센터링 때 갱신됨)
+  if (gameState) regionWorld.applyState(gameState);
   applyAspect(regionWorld.camera);
   regionWorld.rig.enabled = false;
   return regionWorld;
 }
 async function ensureMini(anchor) {
-  const oi = ownerInfoFor(anchor);
-  if (miniWorld && Math.abs(miniWorld.anchor.lat - anchor.lat) < 0.01 && Math.abs(miniWorld.anchor.lng - anchor.lng) < 0.01 && miniWorld.ownerHex === (oi.owner ? oi.owner.hex : null)) {
+  const a = normAnchor(anchor);
+  if (miniWorld && Math.abs(miniWorld.anchor.lat - a.lat) < 0.01 && Math.abs(miniWorld.anchor.lng - a.lng) < 0.01) {
     return miniWorld;
   }
   disposeMini();
-  miniWorld = buildMiniWorld({ renderer, quality, anchor: { lat: anchor.lat, lng: anchor.lng }, territory: oi.terr, earth, textures, owner: oi.owner, onEvent: onMiniEvent });
-  miniWorld.ownerHex = oi.owner ? oi.owner.hex : null;
-  miniWorld.anchorCode = oi.code;
-  miniAnchor = { lat: anchor.lat, lng: anchor.lng };
-  if (gameState) miniWorld.applyState(gameState, oi.terr);
+  miniWorld = buildMiniWorld({ renderer, quality, anchor: a, earth, textures, zones: zoneList, onEvent: onMiniEvent });
+  miniAnchor = miniWorld.anchor; // 살아 있는 앵커 객체(리센터링 때 갱신됨)
+  if (gameState) miniWorld.applyState(gameState);
   applyAspect(miniWorld.camera);
   miniWorld.rig.enabled = false;
   return miniWorld;
@@ -478,11 +512,12 @@ async function descendOne(next, opts, tapPoint) {
     await sleep(395);
     await irisGrow(tapPoint, '2차 확대', '지역 월드로 빠져나오는 중…');
     await nextFrame();
-    const anchor = regionAnchor && Math.abs(regionAnchor.lat - miniWorld.anchor.lat) < 4.2 && Math.abs(regionAnchor.lng - miniWorld.anchor.lng) < 6 ? regionAnchor : miniWorld.anchor;
+    const prevMiniAnchor0 = { lat: miniWorld.anchor.lat, lng: miniWorld.anchor.lng };
+    const anchor = regionAnchor && Math.abs(regionAnchor.lat - prevMiniAnchor0.lat) < 4.2 && Math.abs(regionAnchor.lng - prevMiniAnchor0.lng) < 6 ? { lat: regionAnchor.lat, lng: regionAnchor.lng } : prevMiniAnchor0;
     await ensureRegion(anchor);
     await nextFrame();
     activeKind = 'region';
-    const prevMiniAnchor = { ...miniWorld.anchor }, prevMiniAz = miniWorld.rig.az;
+    const prevMiniAnchor = prevMiniAnchor0, prevMiniAz = miniWorld.rig.az;
     disposeMini();
     regionWorld.rig.enabled = true;
     const [px, pz] = regionWorld.field.fromLatLng(prevMiniAnchor.lat, prevMiniAnchor.lng);
@@ -547,7 +582,7 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.2 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.3 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
@@ -986,7 +1021,7 @@ function selectRegionMan(ent) {
   $('#infoKicker').textContent = ent.isOwn ? '플레이어 · 클레이 인간' : '다른 플레이어의 인간';
   $('#infoTitle').textContent = `${ent.name || '인간'}`;
   $('#infoLatLng').textContent = '2차 지역 월드';
-  const terr = gameState.territories.find((t) => t.code === (regionWorld.anchorCode || ''));
+  const terr = gameState.territories.find((t) => t.code === (ent.tcode || regionWorld.anchorCode || ''));
   if (terr) { $('#terrBox').innerHTML = terrBoxHtml(terr); $('#terrBox').hidden = false; } else $('#terrBox').hidden = true;
   fillRowsFromTerritory(terr, terr ? terr.biomeKo : '—');
   $('#statusBox').hidden = false;
@@ -1069,7 +1104,7 @@ function selectMiniNode(node) {
 async function assignGatherFromNode() {
   if (!cardTarget || cardTarget.type !== 'node' || !miniWorld || !gameState) return;
   const node = cardTarget.node;
-  const tcode = miniWorld.getState().territory;
+  const tcode = node.tcode || miniWorld.getState().territory;
   if (!tcode) { showToast('채집할 구역이 없습니다.', 'err'); return; }
   const stick = gameState.myUnits.filter((u) => u.kind === 'stickman' && u.tcode === tcode);
   if (!stick.length) { showToast('이 구역에 채집을 지시할 인간이 없습니다.', 'err'); return; }
@@ -1182,7 +1217,7 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.2 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.3 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
     '한 손가락(좌클릭) 드론 이동 · 두 손가락(우클릭/Shift) 회전 · 핀치/휠 확대 · 연속 두 번 터치 → 2차',
@@ -1732,12 +1767,13 @@ function selectBuildingInfo(entry) {
   cardTarget = { type: 'building', buildingId: entry.id, lat: entry.b?.lat || 0, lng: entry.b?.lng || 0 };
   const b = entry.b || {};
   const info = meta ? meta.buildings.find((x) => x.id === b.type) : null;
-  const scr = miniWorld.getState().men ? null : null;
+  const tcode = entry.tcode || miniWorld.anchorCode || '';
+  cardTarget = { ...cardTarget, tcode };
   $('#infoCard').hidden = false;
   $('#infoKicker').textContent = '건물';
   $('#infoTitle').textContent = info ? info.ko : b.type;
-  $('#infoLatLng').textContent = `구역 ${miniWorld.anchorCode || ''}`;
-  const terr = gameState.territories.find((t) => t.code === (miniWorld.anchorCode || ''));
+  const terr = gameState.territories.find((t) => t.code === tcode);
+  $('#infoLatLng').textContent = terr ? formatLatLng(terr.lat, terr.lng) : `구역 ${tcode}`;
   if (terr) fillRowsFromTerritory(terr, terr.biomeKo);
   $('#terrBox').innerHTML = `<div class="terr-row"><span class="k">상태</span><span>${b.status === 'building' ? `공사 중 ${Math.round((1 - b.remain / Math.max(0.01, b.total)) * 100)}% · ${fmtSec(b.remain)}` : '완공'}</span></div>
     <div class="terr-row"><span class="k">위치</span><span>${'(' + Number(b.x || 0).toFixed(1) + ', ' + Number(b.z || 0).toFixed(1) + ')'}</span></div>`;
@@ -2146,7 +2182,14 @@ function computeMovingUnits() {
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.2.0',
+    version: '2.3.0',
+    // v2.3.0 — E2E/자동화용 경량 상태(전체 상태 직렬화 없이 리센터링·오버레이만 확인)
+    brief: () => ({
+      stage, busy, world: activeKind, ctxLost: window.__ctxLost || 0, ctxRecovered: window.__ctxRecovered || 0,
+      region: regionWorld ? { anchor: { lat: regionWorld.anchor.lat, lng: regionWorld.anchor.lng }, code: regionWorld.anchorCode, rc: regionWorld.recenterCount, cam: { fx: regionWorld.rig.focus.x, fz: regionWorld.rig.focus.z, az: regionWorld.rig.az, dist: regionWorld.rig.dist }, overlay: { zones: regionWorld.getState().overlay.zonesInWindow.length, labels: regionWorld.getState().overlay.labelsVisible, borders: regionWorld.getState().overlay.borderZones.length }, men: regionWorld.men.length, nodes: regionWorld.getState().nodes } : null,
+      mini: miniWorld ? { anchor: { lat: miniWorld.anchor.lat, lng: miniWorld.anchor.lng }, code: miniWorld.anchorCode, rc: miniWorld.recenterCount, cam: { fx: miniWorld.rig.focus.x, fz: miniWorld.rig.focus.z, az: miniWorld.rig.az, dist: miniWorld.rig.dist }, overlay: { zones: miniWorld.getState().overlay.zonesInWindow.length, labels: miniWorld.getState().overlay.labelsVisible, borders: miniWorld.getState().overlay.borderZones.length }, men: miniWorld.men.length, nodes: miniWorld.getState().nodes.length } : null
+    }),
+    gpu: () => ({ memory: renderer ? { ...renderer.info.memory } : null, programs: renderer && renderer.info.programs ? renderer.info.programs.length : 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0, render: renderer ? { ...renderer.info.render } : null }),
     pauseRender: () => { renderPaused = true; },
     resumeRender: () => { renderPaused = false; },
     get transitions() { return transitionsLog; },
@@ -2187,7 +2230,7 @@ function makeTestApi() {
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.2.0', stage, world: activeKind, busy, joined, quality,
+        version: '2.3.0', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {

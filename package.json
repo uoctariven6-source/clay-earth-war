@@ -1,7 +1,7 @@
 {
   "name": "clay-earth-war",
-  "version": "2.2.0",
-  "description": "EARTH DOMINION v2.1.0 — 고화질 단계별 클레이 3D 월드 + 실제 왕복 채집·느린 건설·제작 대기열 + Express/Neon/WebSocket 서버",
+  "version": "2.3.0",
+  "description": "EARTH DOMINION v2.3.0 — 전 지구 연속 이동(동적 리센터링)·다구역 오버레이 클레이 3D 월드 + Express/Neon/WebSocket 서버",
   "type": "module",
   "main": "server.js",
   "scripts": {

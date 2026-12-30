@@ -3,6 +3,7 @@
 // 그 지역 전용의 절차적 클레이 지형을 매번 새로 빚는다.
 import * as THREE from 'three';
 import { makeNoise, mulberry32 } from './noise.js';
+import { ringsContain } from './zonegeom.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const smoothstep = (e0, e1, x) => {
@@ -258,12 +259,36 @@ function classifyBiome([r, g, b], eMax, seaFrac, mode) {
 // ---------------------------------------------------------------------------
 export function buildTerrainGeometry(field, N) {
   const n = N + 1;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * n * 3), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * n * 3), 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * n * 2), 2));
+  const index = new Uint32Array(N * N * 6);
+  let k = 0;
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      const a = j * n + i, b = a + 1, d = a + n, e = d + 1;
+      index[k++] = a; index[k++] = d; index[k++] = b;
+      index[k++] = b; index[k++] = d; index[k++] = e;
+    }
+  }
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  geo.userData.heights = new Float32Array(n * n);
+  refillTerrainGeometry(geo, field, N);
+  return geo;
+}
+
+// v2.3.0 — 같은 지형 메시의 정점 좌표/색만 다시 채운다 (새 지오메트리·GPU 버퍼를 만들지 않는다).
+// 연속 리센터링 때 큰 버퍼(10만+ 정점)를 새로 할당하지 않아 GPU 메모리 급증/컨텍스트 손실 위험을 줄인다.
+export function refillTerrainGeometry(geo, field, N) {
+  const n = N + 1;
   const size = field.halfSize * 2;
   const step = size / N;
-  const pos = new Float32Array(n * n * 3);
-  const col = new Float32Array(n * n * 3);
-  const uv = new Float32Array(n * n * 2);
-  const hs = new Float32Array(n * n);
+  const pos = geo.getAttribute('position');
+  const col = geo.getAttribute('color');
+  const uv = geo.getAttribute('uv');
+  const hs = geo.userData.heights && geo.userData.heights.length === n * n ? geo.userData.heights : new Float32Array(n * n);
+  geo.userData.heights = hs;
   for (let j = 0; j < n; j++) {
     const z = -field.halfSize + j * step;
     for (let i = 0; i < n; i++) {
@@ -271,11 +296,11 @@ export function buildTerrainGeometry(field, N) {
       const idx = j * n + i;
       const h = field.heightAt(x, z);
       hs[idx] = h;
-      pos[idx * 3] = x; pos[idx * 3 + 1] = h; pos[idx * 3 + 2] = z;
-      uv[idx * 2] = i / N; uv[idx * 2 + 1] = 1 - j / N;
+      pos.array[idx * 3] = x; pos.array[idx * 3 + 1] = h; pos.array[idx * 3 + 2] = z;
+      uv.array[idx * 2] = i / N; uv.array[idx * 2 + 1] = 1 - j / N;
     }
   }
-  const c = [0, 0, 0];
+  var c = [0, 0, 0];
   for (let j = 0; j < n; j++) {
     const z = -field.halfSize + j * step;
     for (let i = 0; i < n; i++) {
@@ -286,23 +311,10 @@ export function buildTerrainGeometry(field, N) {
       const gx = (hs[j * n + i1] - hs[j * n + i0]) / ((i1 - i0) * step);
       const gz = (hs[j1 * n + i] - hs[j0 * n + i]) / ((j1 - j0) * step);
       field.colorAt(x, z, hs[idx], gx, gz, c);
-      col[idx * 3] = srgbToLinear(c[0]); col[idx * 3 + 1] = srgbToLinear(c[1]); col[idx * 3 + 2] = srgbToLinear(c[2]);
+      col.array[idx * 3] = srgbToLinear(c[0]); col.array[idx * 3 + 1] = srgbToLinear(c[1]); col.array[idx * 3 + 2] = srgbToLinear(c[2]);
     }
   }
-  const index = new Uint32Array(N * N * 6);
-  let k = 0;
-  for (let j = 0; j < N; j++) {
-    for (let i = 0; i < N; i++) {
-      const a = j * n + i, b = a + 1, d = a + n, e = d + 1;
-      index[k++] = a; index[k++] = d; index[k++] = b;
-      index[k++] = b; index[k++] = d; index[k++] = e;
-    }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  pos.needsUpdate = true; col.needsUpdate = true; uv.needsUpdate = true;
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   geo.computeBoundingBox();
@@ -327,6 +339,44 @@ export function tintGeometryByOwner(geo, field, ownerHex, insideFn, alpha = 0.24
   col.needsUpdate = true;
 }
 
+// v2.3.0 — 다구역 점령 색 채움: 기본 정점 색(baseColors)에서 시작해,
+// 창 안의 모든 점령 구역 폴리곤 안에 드는 지형 정점을 소유자 색으로 반투명 혼합한다.
+// owners: Map(code → hex|null). 반환값은 색칠된 정점 수.
+export function applyOwnerTint(geo, field, baseColors, zones, owners, alpha = 0.13) {
+  const col = geo.getAttribute('color');
+  const arr = col.array;
+  if (baseColors) arr.set(baseColors);
+  const owned = [];
+  if (zones && owners && owners.size) {
+    for (const z of zones) {
+      const hex = owners.get(z.code);
+      if (hex) owned.push({ rings: z.rings, bbox: z.bbox, color: new THREE.Color(hex) });
+    }
+  }
+  if (!owned.length) { col.needsUpdate = true; return 0; }
+  const pos = geo.getAttribute('position');
+  const n = pos.count;
+  let hit = 0;
+  for (let i = 0; i < n; i++) {
+    const x = pos.getX(i), z = pos.getZ(i);
+    const [lat, lng] = field.toLatLng(x, z);
+    const L = ((lng + 180) % 360 + 360) % 360 - 180;
+    for (const o of owned) {
+      const b = o.bbox;
+      const lngOk = b[0] <= b[2] ? (L >= b[0] && L <= b[2]) : (L >= b[0] || L <= b[2]);
+      if (lat < b[1] || lat > b[3] || !lngOk) continue;
+      if (!ringsContain(o.rings, L, lat)) continue;
+      arr[i * 3] = arr[i * 3] * (1 - alpha) + o.color.r * alpha;
+      arr[i * 3 + 1] = arr[i * 3 + 1] * (1 - alpha) + o.color.g * alpha;
+      arr[i * 3 + 2] = arr[i * 3 + 2] * (1 - alpha) + o.color.b * alpha;
+      hit++;
+      break;
+    }
+  }
+  col.needsUpdate = true;
+  return hit;
+}
+
 // 지형 바깥 넓은 지역(먼 대륙/바다 너머)을 잇는 촘촘하지 않은 스커트 메시 (안쪽 사각형은 비움)
 export function buildSkirtGeometry(field, inner, outer, N = 56) {
   const n = N + 1;
@@ -339,22 +389,8 @@ export function buildSkirtGeometry(field, inner, outer, N = 56) {
     for (let i = 0; i < n; i++) {
       const x = -outer + i * step;
       const idx = j * n + i;
-      const h = field.heightAt(x, z);
-      pos[idx * 3] = x; pos[idx * 3 + 1] = h; pos[idx * 3 + 2] = z;
+      pos[idx * 3] = x; pos[idx * 3 + 1] = 0; pos[idx * 3 + 2] = z;
       uv[idx * 2] = (x + outer) / (outer * 2); uv[idx * 2 + 1] = 1 - (z + outer) / (outer * 2);
-    }
-  }
-  const c = [0, 0, 0];
-  for (let j = 0; j < n; j++) {
-    const z = -outer + j * step;
-    for (let i = 0; i < n; i++) {
-      const x = -outer + i * step;
-      const idx = j * n + i;
-      const i0 = Math.max(0, i - 1), i1 = Math.min(N, i + 1), j0 = Math.max(0, j - 1), j1 = Math.min(N, j + 1);
-      const gx = (field.heightAt(-outer + i1 * step, z) - field.heightAt(-outer + i0 * step, z)) / ((i1 - i0) * step);
-      const gz = (field.heightAt(x, -outer + j1 * step) - field.heightAt(x, -outer + j0 * step)) / ((j1 - j0) * step);
-      field.colorAt(x, z, pos[idx * 3 + 1], gx, gz, c);
-      col[idx * 3] = srgbToLinear(c[0]); col[idx * 3 + 1] = srgbToLinear(c[1]); col[idx * 3 + 2] = srgbToLinear(c[2]);
     }
   }
   const idxs = [];
@@ -371,6 +407,43 @@ export function buildSkirtGeometry(field, inner, outer, N = 56) {
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setIndex(idxs);
+  geo.userData.inner = inner; geo.userData.outer = outer; geo.userData.N = N;
+  refillSkirtGeometry(geo, field);
+  return geo;
+}
+
+// v2.3.0 — 스커트 메시 정점만 다시 채운다 (새 지오메트리 할당 없음)
+export function refillSkirtGeometry(geo, field) {
+  const inner = geo.userData.inner, outer = geo.userData.outer, N = geo.userData.N;
+  const n = N + 1;
+  const step = (outer * 2) / N;
+  const pos = geo.getAttribute('position');
+  const col = geo.getAttribute('color');
+  const uv = geo.getAttribute('uv');
+  if (!pos) return geo;
+  for (let j = 0; j < n; j++) {
+    const z = -outer + j * step;
+    for (let i = 0; i < n; i++) {
+      const x = -outer + i * step;
+      const idx = j * n + i;
+      pos.array[idx * 3] = x; pos.array[idx * 3 + 1] = field.heightAt(x, z); pos.array[idx * 3 + 2] = z;
+      uv.array[idx * 2] = (x + outer) / (outer * 2); uv.array[idx * 2 + 1] = 1 - (z + outer) / (outer * 2);
+    }
+  }
+  const c = [0, 0, 0];
+  for (let j = 0; j < n; j++) {
+    const z = -outer + j * step;
+    for (let i = 0; i < n; i++) {
+      const x = -outer + i * step;
+      const idx = j * n + i;
+      const i0 = Math.max(0, i - 1), i1 = Math.min(N, i + 1), j0 = Math.max(0, j - 1), j1 = Math.min(N, j + 1);
+      const gx = (field.heightAt(-outer + i1 * step, z) - field.heightAt(-outer + i0 * step, z)) / ((i1 - i0) * step);
+      const gz = (field.heightAt(x, -outer + j1 * step) - field.heightAt(x, -outer + j0 * step)) / ((j1 - j0) * step);
+      field.colorAt(x, z, pos.array[idx * 3 + 1], gx, gz, c);
+      col.array[idx * 3] = srgbToLinear(c[0]); col.array[idx * 3 + 1] = srgbToLinear(c[1]); col.array[idx * 3 + 2] = srgbToLinear(c[2]);
+    }
+  }
+  pos.needsUpdate = true; col.needsUpdate = true; uv.needsUpdate = true;
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
   return geo;

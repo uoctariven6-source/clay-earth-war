@@ -430,9 +430,10 @@ export function createOrbitRig(canvas, opts) {
     rig.userMoved = true;
     rig.tween = null;
   };
+  // v2.3.0 — 수평 회전 부호: 손가락/마우스를 오른쪽으로 움직이면 화면(세계)이 오른쪽으로 회전한다
   rig.orbitBy = (dx, dy) => {
     rig.tween = null;
-    rig.az -= dx * azSens;
+    rig.az += dx * azSens;
     rig.el = Math.max(minEl, Math.min(maxEl, rig.el + dy * elSens));
     rig.userMoved = true;
   };
@@ -446,6 +447,8 @@ export function createOrbitRig(canvas, opts) {
   function onDown(e) {
     if (!rig.enabled) return;
     if (rig.boxBlocked) return;
+    // v2.3.0 — 포인터 캡처: 드래그가 HUD/시트 위에서 끝나도 pointerup 을 놓치지 않는다(카메라가 계속 밀리던 문제)
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     rig.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (rig.pointers.size === 1) rig.panning = null;
     rig.pinchPrev = 0; rig.centroidPrev = null; rig.anglePrev = 0;
@@ -485,8 +488,9 @@ export function createOrbitRig(canvas, opts) {
           while (da > Math.PI) da -= Math.PI * 2;
           while (da < -Math.PI) da += Math.PI * 2;
           rig.tween = null;
-          rig.az -= (da * 180 / Math.PI) * 0.9;
-          rig.az -= mdx * azSens * 0.55;
+          // v2.3.0 — 두 손가락을 오른쪽으로 돌리면 오른쪽 회전(손 방향과 같은 부호)
+          rig.az += (da * 180 / Math.PI) * 0.9;
+          rig.az += mdx * azSens * 0.55;
           rig.el = Math.max(minEl, Math.min(maxEl, rig.el + mdy * elSens * 0.55));
           rig.userMoved = true;
         }
@@ -503,6 +507,7 @@ export function createOrbitRig(canvas, opts) {
   }
   function onUp(e) {
     rig.ignored.delete(e.pointerId);
+    try { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); } catch (_) {}
     rig.pointers.delete(e.pointerId);
     if (rig.pointers.size < 2) { rig.pinchPrev = 0; rig.centroidPrev = null; rig.anglePrev = 0; }
     if (rig.pointers.size === 0) rig.panning = null;

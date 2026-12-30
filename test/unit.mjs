@@ -1,6 +1,7 @@
-// EARTH DOMINION v2.2.0 — 단위/API/WebSocket 테스트 (격리 스키마 사용, 프로덕션 데이터 미변경)
+// EARTH DOMINION v2.3.0 — 단위/API/WebSocket 테스트 (격리 스키마 사용, 프로덕션 데이터 미변경)
 // 실행: node test/unit.mjs  (CLAY_NEON_DATABASE_URL 필요)
-// v2.2.0 검증: 동일 넓이 구역 200개(면적 균일·국가명 없음) · 본진/일반 구역 자원 노드 차등 ·
+// v2.3.0 검증: 동적 리센터링(전 지구 연속 이동)·다구역 오버레이 기하(경계 클리핑/영향력 외곽선)·
+//               동일 넓이 구역 200개(면적 균일·국가명 없음) · 본진/일반 구역 자원 노드 차등 ·
 //              인간 명칭 · 인접 구역 육로 점령 · 내 구역 이동(transfer) · 건물 위치 지정/이동/충돌 ·
 //              파견 부대 실시간 이동 좌표 · 왕복 채집 · 느린 건설 · 제작 대기열 · WebSocket
 import assert from 'node:assert/strict';
@@ -11,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { reverseGeocode, oceanName, WORLD_TERRITORIES } from '../lib/geo.js';
 import { BUILDINGS, EQUIPMENT, RESEARCH, RESOURCES, STICKMAN, STARTER_RESOURCES, loadTerritories, territoryNodes, zoneCodeAt, zoneResourceList, unitToLatLng, nodeTrip, NODE_YIELD, NODE_GATHER_SEC } from '../lib/gamedata.js';
+import { clipRingToRect, ringAbsArea, ringCentroid, zoneCodeAt as zoneCodeAtGeo, recenterTarget, clampAnchor, midpointLatLng, geoDistDeg, wrapLng } from '../public/js/zonegeom.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -132,6 +134,53 @@ await t('구역 자원 노드: 본진은 기본 4종(목재·석재·식량·철
   if (mountain) assert.ok(zoneResourceList(mountain, false).some((r) => ['iron', 'coal', 'rare', 'stone'].includes(r)));
 });
 
+// ---------------- 1.5) v2.3.0 동적 리센터링 · 다구역 오버레이 기하 ----------------
+console.log('[1.5/4] v2.3.0 연속 이동(리센터링)·다구역 기하');
+const ZONES_RAW = JSON.parse((await import('node:fs')).readFileSync(path.resolve(ROOT, 'public/data/equal_zones.json'), 'utf8')).zones;
+await t('구역 판정(zoneCodeAt): 구역 중심 → 해당 구역 · 바다 → null · 경도 ±180 랩어라운드 동일', () => {
+  assert.equal(zoneCodeAtGeo(ZONES_RAW, 41.24, 126.13), 'Z001');
+  assert.equal(zoneCodeAtGeo(ZONES_RAW, 41.24, 126.13 + 360), 'Z001');
+  assert.equal(zoneCodeAtGeo(ZONES_RAW, 41.24, 126.13 - 360), 'Z001');
+  assert.equal(zoneCodeAtGeo(ZONES_RAW, 0, -150), null);
+  assert.equal(wrapLng(540), -180 + 0);
+  assert.equal(wrapLng(-190), 170);
+});
+await t('다구역 경계 클리핑(clipRingToRect): 사각형 창 밖 제거 · 면적/중심 정확', () => {
+  const sq = [-2, -2, 2, -2, 2, 2, -2, 2];
+  const c = clipRingToRect(sq, 0, 1, 0, 1);
+  assert.equal(c.length, 8);
+  assert.ok(Math.abs(ringAbsArea(c) - 1) < 1e-9, 'area ' + ringAbsArea(c));
+  const [cx, cz] = ringCentroid(c);
+  assert.ok(Math.abs(cx - 0.5) < 1e-6 && Math.abs(cz - 0.5) < 1e-6, `${cx},${cz}`);
+  // 창 밖으로 완전히 벗어난 구역은 빈 결과
+  assert.equal(clipRingToRect([10, 10, 12, 10, 12, 12], -1, 1, -1, 1).length, 0);
+  // 실제 구역(Z001)을 창에 자르면 잘린 다각형이 남는다
+  const z = ZONES_RAW.find((x) => x.code === 'Z001');
+  const local = [];
+  for (let i = 0; i < z.rings[0].length; i += 2) local.push(z.rings[0][i] - z.lng, z.lat - z.rings[0][i + 1]);
+  const cut = clipRingToRect(local, -4.2, 4.2, -4.2, 4.2);
+  assert.ok(cut.length >= 6 && ringAbsArea(cut) > 0.1, 'cut area ' + ringAbsArea(cut));
+});
+await t('동적 리센터링 판정(recenterTarget): 임계값 이내면 그대로 · 초점 이탈 → 초점 중심 · 걷는 인간 이탈 → 중간점 · 극지 클램핑/날자 변경', () => {
+  const TH = 2.2;
+  assert.equal(recenterTarget({ lat0: 41.24, lng0: 126.13, focusLat: 42.0, focusLng: 127.0, humans: [], thresholdDeg: TH }), null);
+  // 카메라 초점이 남쪽으로 3° 이탈 → 새 앵커 = 초점 위치
+  let r = recenterTarget({ lat0: 41.24, lng0: 126.13, focusLat: 38.24, focusLng: 126.13, humans: [], thresholdDeg: TH });
+  assert.ok(r && Math.abs(r.lat - 38.24) < 1e-6 && Math.abs(r.lng - 126.13) < 1e-6 && r.by === 'focus', JSON.stringify(r));
+  // 인간이 북쪽으로 3° 걷는 중(초점은 중앙) → 새 앵커 = 초점과 인간의 중간
+  r = recenterTarget({ lat0: 41.24, lng0: 126.13, focusLat: 41.24, focusLng: 126.13, humans: [{ lat: 44.24, lng: 126.13 }], thresholdDeg: TH });
+  assert.ok(r && Math.abs(r.lat - 42.74) < 1e-6 && r.by === 'human', JSON.stringify(r));
+  // 이미 충분히 가운데(이동량 < 0.35·임계값)면 반복하지 않는다
+  assert.equal(recenterTarget({ lat0: 41.24, lng0: 126.13, focusLat: 43.3, focusLng: 126.13, humans: [], thresholdDeg: TH }), null);
+  // 극지 클램핑(±82°) · 날짜변경선 근처 경도 랩
+  const a = clampAnchor(88.5, 179.8);
+  assert.equal(a.lat, 82); assert.ok(Math.abs(a.lng - 179.8) < 1e-9);
+  const m = midpointLatLng(10, 179, 10, -179);
+  assert.ok(Math.abs(Math.abs(m.lng) - 180) < 1e-6, 'dateline mid ' + m.lng);
+  // 날짜변경선을 넘는 거리 계산이 360°가 아니라 짧은 쪽으로 계산된다
+  assert.ok(geoDistDeg(10, 179, 10, -179) < 2.2, 'dateline dist ' + geoDistDeg(10, 179, 10, -179));
+});
+
 // ---------------- 2) 서버 부팅 (ED_TIME_SCALE=30 으로 시간 가속) ----------------
 console.log('[2/4] 서버 부팅 (격리 스키마 ' + SCHEMA + ')');
 const srv = spawn(process.execPath, ['server.js'], {
@@ -152,20 +201,20 @@ const j = async (p, opt) => { const res = await fetch(BASE + p, opt); let body =
 const post = (p, data) => j(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) });
 const stateOf = async (token) => (await j('/api/ed/state?token=' + token)).body;
 
-await t('GET /api/health -> v2.2.0, db.connected', async () => {
+await t('GET /api/health -> v2.3.0, db.connected', async () => {
   const { status, body } = await j('/api/health');
-  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.2.0'); assert.equal(body.db.connected, true);
+  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.3.0'); assert.equal(body.db.connected, true);
 });
 await t('GET /api/ed/meta: 장비 28 · 건물 19 · 연구 12 · 자원 9 · 동일 넓이 구역 정보(200개, 균일 면적)', async () => {
   const { body } = await j('/api/ed/meta');
-  assert.equal(body.version, '2.2.0');
+  assert.equal(body.version, '2.3.0');
   assert.equal(body.equipment.length, 28); assert.equal(body.buildings.length, 19); assert.equal(body.research.length, 12); assert.equal(body.resources.length, 9);
   assert.ok(body.nodeYield && body.nodeYield.wood === 8);
   assert.equal(body.zoneInfo.equalArea, true); assert.equal(body.zoneInfo.count, 200); assert.ok(body.zoneInfo.ratio <= 1.03);
 });
 
 // ---------------- 3) 정식 게임 루프 ----------------
-console.log('[3/4] v2.2.0 게임 루프 (동일 넓이 구역·인접 육로·건물 배치/이동·파견 이동·왕복 채집·웹소켓)');
+console.log('[3/4] v2.3.0 게임 루프 (동일 넓이 구역·인접 육로·건물 배치/이동·파견 이동·왕복 채집·웹소켓)');
 let A = null, B = null, HOME = 'Z001';
 await t('입장: 빨간 인간 · 동일 넓이 구역 Z001(동아시아 · 구역 1) · 초보자 보호 · 최소 시작 자원 · 본진 노드 12개(기본 4종)', async () => {
   const r = (await post('/api/ed/join', { nickname: '승훈' })).body;
@@ -497,7 +546,7 @@ await t('WebSocket: 두 클라이언트 인증 → 실시간 상태 푸시 · �
   a.ws.close(); b.ws.close();
 });
 await t('정적 자산 제공 (동일 넓이 구역 데이터 포함, 실제 국가 국경 데이터는 클라이언트에서 사용 안 함)', async () => {
-  for (const p of ['/', '/js/app.js', '/js/globe.js', '/js/regionworld.js', '/js/miniworld.js', '/js/models.js', '/js/worldkit.js', '/js/terrainfield.js', '/js/claytextures.js', '/js/labels.js', '/js/noise.js', '/js/vendor/three.module.min.js', '/assets/clay_color.webp', '/data/equal_zones.json']) {
+  for (const p of ['/', '/js/app.js', '/js/globe.js', '/js/regionworld.js', '/js/miniworld.js', '/js/models.js', '/js/worldkit.js', '/js/terrainfield.js', '/js/zonegeom.js', '/js/zoneoverlay.js', '/js/claytextures.js', '/js/labels.js', '/js/noise.js', '/js/vendor/three.module.min.js', '/assets/clay_color.webp', '/data/equal_zones.json']) {
     const res = await fetch(BASE + p); assert.equal(res.status, 200, p);
   }
   const html = await (await fetch(BASE + '/')).text();
