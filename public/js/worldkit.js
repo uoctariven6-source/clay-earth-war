@@ -38,6 +38,58 @@ export function makeMarkerTexture() {
 }
 
 // ---------------------------------------------------------------------------
+// 텍스트 라벨 스프라이트 텍스처 (자원 노드 이름 · 상태 · 공사 진행률)
+// ---------------------------------------------------------------------------
+const _labelCache = new Map();
+export function makeLabelTexture(text, { color = '#eef3fb', dot = null, bg = 'rgba(8,12,22,0.82)', border = 'rgba(255,255,255,0.35)', fontSize = 46 } = {}) {
+  const key = [text, color, dot, bg, border, fontSize].join('|');
+  const hit = _labelCache.get(key);
+  if (hit) return hit;
+  const mc = document.createElement('canvas');
+  const mctx = mc.getContext('2d');
+  const font = `700 ${fontSize}px "Noto Sans KR", "Noto Sans CJK KR", "Malgun Gothic", sans-serif`;
+  mctx.font = font;
+  const tw = Math.ceil(mctx.measureText(text).width);
+  const dotW = dot ? fontSize + 10 : 0;
+  const pad = Math.round(fontSize * 0.55);
+  const w = Math.min(1200, tw + pad * 2 + dotW);
+  const h = Math.round(fontSize * 1.9);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  const r = Math.round(h * 0.28);
+  g.beginPath();
+  g.moveTo(4 + r, 4); g.lineTo(w - 4 - r, 4); g.quadraticCurveTo(w - 4, 4, w - 4, 4 + r);
+  g.lineTo(w - 4, h - 4 - r); g.quadraticCurveTo(w - 4, h - 4, w - 4 - r, h - 4);
+  g.lineTo(4 + r, h - 4); g.quadraticCurveTo(4, h - 4, 4, h - 4 - r);
+  g.lineTo(4, 4 + r); g.quadraticCurveTo(4, 4, 4 + r, 4); g.closePath();
+  g.fillStyle = bg; g.fill();
+  g.lineWidth = 3; g.strokeStyle = border; g.stroke();
+  let tx = pad;
+  if (dot) {
+    g.beginPath(); g.arc(pad + fontSize * 0.46, h / 2, fontSize * 0.34, 0, Math.PI * 2);
+    g.fillStyle = dot; g.fill(); g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,0.7)'; g.stroke();
+    tx = pad + dotW;
+  }
+  g.fillStyle = color; g.font = font; g.textBaseline = 'middle'; g.textAlign = 'left';
+  g.fillText(text, tx, h / 2 + 2);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  const out = { tex, aspect: w / h };
+  _labelCache.set(key, out);
+  return out;
+}
+export function makeLabelSprite(text, opts = {}, height = 0.5) {
+  const { tex, aspect } = makeLabelTexture(text, opts);
+  // sizeAttenuation=false → 거리와 관계없이 화면에서 같은 크기(가독성 유지, 가까이서 거대해지지 않음)
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true, depthWrite: false, toneMapped: false, sizeAttenuation: false }));
+  sp.scale.set(height * aspect, height, 1);
+  sp.renderOrder = 6;
+  return sp;
+}
+
+// ---------------------------------------------------------------------------
 // 하늘 돔 (점토 세상의 푸른 하늘 + 태양)
 // ---------------------------------------------------------------------------
 export function createSkyDome({ radius = 1200, top = '#3f7bd0', horizon = '#d7e9f6', sunDir, sunColor = '#fff4dc' }) {

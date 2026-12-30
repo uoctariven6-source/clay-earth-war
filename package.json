@@ -1,7 +1,7 @@
 {
   "name": "clay-earth-war",
-  "version": "2.0.0",
-  "description": "EARTH DOMINION v2.0.0 — 단계별 씬 재구성(지구본→1차→2차 지역 월드→3차 미니어처 월드) 클레이 3D 전쟁 게임 + Express/Neon/WebSocket 서버",
+  "version": "2.1.0",
+  "description": "EARTH DOMINION v2.1.0 — 고화질 단계별 클레이 3D 월드 + 실제 왕복 채집·느린 건설·제작 대기열 + Express/Neon/WebSocket 서버",
   "type": "module",
   "main": "server.js",
   "scripts": {

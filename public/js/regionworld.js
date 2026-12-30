@@ -1,21 +1,24 @@
-// EARTH DOMINION — 2차 확대: 재구성된 지역 클레이 월드 (광역 전장 스케일)
+// EARTH DOMINION v2.1.0 — 2차 확대: 재구성된 지역 클레이 월드 (광역 전장 스케일)
 // 세계 전체 지구 텍스처를 확대해 쓰지 않는다. 진입 지점의 실제 지형/바이옴 데이터를 샘플링해
 // 그 지역 전용의 고해상도 3D 클레이 지형을 새로 빚는다.
+// 실제 플레이어가 소유·건설·제작한 것만 렌더링한다 (가짜 주민·장식 비행기 없음).
 import * as THREE from 'three';
 import { mulberry32 } from './noise.js';
 import {
   createTerrainField, buildTerrainGeometry, buildSkirtGeometry, tintGeometryByOwner, smoothstep
 } from './terrainfield.js';
 import {
-  createSkyDome, createWater, createClayClouds, pickTerrain, createOrbitRig, addSway, makeMarkerTexture
+  createSkyDome, createWater, createClayClouds, pickTerrain, createOrbitRig, addSway, makeMarkerTexture, makeLabelSprite
 } from './worldkit.js';
-import { createStickman, poseStickman, createTreeGeometries, createAirplane, PLAYER_COLORS } from './figures.js';
-import { createBuildingMesh, createVehicle, attachGear } from './models.js';
+import { createStickman, poseStickman, createTreeGeometries, createAirplane } from './figures.js';
+import { createBuildingMesh, createVehicle, attachGear, createResourceNode, createScaffold } from './models.js';
 
 export const REGION_H = 2.6;          // 2차 월드의 졸라맨 키 (월드 크기 120 기준)
 export const REGION_HALF_DEG = 4.2;   // 진입 지점 주변 반경(위도 도)
 const CURV = 0.0009;
 const RELIEF_MAX = 15;
+const AIR_KINDS = new Set(['fighter', 'transport_plane', 'helicopter', 'scout_drone']);
+const NAVAL_KINDS = new Set(['transport_ship', 'destroyer', 'carrier', 'submarine', 'scout_ship']);
 
 function hashAnchor(lat, lng) {
   let h = Math.imul(Math.round(lat * 100) + 9000, 73856093) ^ Math.imul(Math.round(lng * 100) + 18000, 19349663);
@@ -33,7 +36,7 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     lat0, lng0, halfLat, halfLng, halfSize, seed, mode: 'region', reliefMax: RELIEF_MAX, curv: CURV
   });
   const maxAniso = renderer.capabilities.getMaxAnisotropy();
-  const N = quality === 'high' ? 256 : quality === 'mid' ? 192 : 144;
+  const N = quality === 'low' ? 160 : quality === 'mid' ? 208 : 288;
 
   const scene = new THREE.Scene();
   const skyColor = new THREE.Color('#cfe3f5');
@@ -51,7 +54,7 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
   sun.target.position.set(0, 0, 0);
   scene.add(hemi, sun, sun.target);
   scene.add(new THREE.AmbientLight(0xcfe0ff, 0.13));
-  const shadows = quality === 'high';
+  const shadows = quality !== 'low';
   if (shadows) {
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
@@ -101,12 +104,15 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     scene.add(water);
   }
 
-  // --- 졸라맨(유닛) & 마을 사람 ---
+  // --- 그룹 ---
   const menGroup = new THREE.Group(); scene.add(menGroup);
   const bldGroup = new THREE.Group(); scene.add(bldGroup);
   const vehGroup = new THREE.Group(); scene.add(vehGroup);
+  const nodeGroup = new THREE.Group(); scene.add(nodeGroup);
   const men = [];
-  let buildingsBuilt = 0, vehiclesBuilt = 0;
+  let buildingsBuilt = 0, vehiclesBuilt = 0, nodesBuilt = 0;
+  let planes = [];
+  const spinners = [];
 
   // 유닛 좌표(영토 중심 기준 H=1 단위) ↔ 위경도
   const DEG_PER_UNIT = 1.1 / 48; // 3차 미니 월드 1유닛 ≈ 2.55km
@@ -114,54 +120,34 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     return [tlat - uz * DEG_PER_UNIT, tlng + ux * DEG_PER_UNIT / Math.max(0.25, Math.cos(tlat * Math.PI / 180))];
   }
   function localOfGeo(lat, lng) { return field.fromLatLng(lat, lng); }
-
-  const rnd = mulberry32(seed + 77);
-  function findLandSpot(minR, maxR, cx = 0, cz = 0, needAbove = 1.2) {
-    for (let i = 0; i < 260; i++) {
-      const a = rnd() * Math.PI * 2, r = minR + Math.sqrt(rnd()) * (maxR - minR);
-      const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
-      const h = field.heightAt(x, z) - field.waterYAt(x, z);
-      if (h > needAbove && Math.abs(x) < halfSize * 0.88 && Math.abs(z) < halfSize * 0.88) return { x, z, h };
-    }
-    return null;
+  function localOfUnit(tlat, tlng, ux, uz) {
+    const [la, lo] = unitGeo(tlat, tlng, ux, uz);
+    return localOfGeo(la, lo);
   }
-  function addStickman({ colorHex, equip, x, z, name, unitId = null, pid = null, isOwn = false, role = 'idle', deco = false }) {
+  const rnd = mulberry32(seed + 77);
+
+  function addStickman({ colorHex, equip, x, z, name, unitId = null, pid = null, isOwn = false, role = 'idle', work = 0, heading }) {
     const mesh = createStickman({ colorHex, clayNormal: textures.clayNormal, unitHeight: H });
     if (equip) attachGear(mesh, equip, textures.clayNormal);
     const y = Math.max(field.heightAt(x, z), field.waterYAt(x, z));
     mesh.root.position.set(x, y, z);
-    mesh.root.rotation.y = rnd() * Math.PI * 2;
+    mesh.root.rotation.y = heading != null ? heading : rnd() * Math.PI * 2;
     menGroup.add(mesh.root);
-    const ent = { mesh, x, z, name, unitId, pid, isOwn, role, deco, colorHex, equip: equip || {}, seed: rnd(), phase: rnd() * 6.28 };
+    const ent = { mesh, x, z, name, unitId, pid, isOwn, role, colorHex, equip: equip || {}, seed: rnd(), phase: rnd() * 6.28, work };
     men.push(ent);
     return ent;
   }
 
-  // 장식 주민(멀티 컬러 클레이 졸라맨) — 항상 8명 내외로 마을이 살아 있게
-  function ensureVillagers() {
-    const target = 8;
-    let i = 0;
-    let guard = 0;
-    while (men.length < target && guard++ < 60) {
-      const spot = findLandSpot(6, 42, 0, 0, 1.4);
-      if (!spot) break;
-      const pal = PLAYER_COLORS[(i * 3 + 1) % PLAYER_COLORS.length];
-      addStickman({ colorHex: pal.hex, x: spot.x, z: spot.z, name: `${pal.ko} 졸라맨`, deco: true });
-      i++;
-    }
-  }
-
-  // --- 나무 (개수 대폭 축소: 20~30% 수준, 숲 구간에만 듬성듬성) ---
+  // --- 나무 (실제 지형 위 장식용 수목 — 캐릭터/건물/선박/항공기가 아님) ---
   const timeUniform = { value: 0 };
   let trees = { count: 0, trunk: null, foliage: null };
   {
-    const [gx, gy] = [N, N];
     const geos = createTreeGeometries();
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#7a4a2b', roughness: 0.92, normalMap: textures.clayNormal, normalScale: new THREE.Vector2(0.4, 0.4) });
     const foliageMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, normalMap: textures.clayNormal, normalScale: new THREE.Vector2(0.55, 0.55) });
     addSway(trunkMat, timeUniform, 0.028, 1.05, 'rt');
     addSway(foliageMat, timeUniform, 0.05, 1.4, 'rf');
-    const count = quality === 'high' ? 360 : quality === 'mid' ? 270 : 190;
+    const count = quality === 'low' ? 220 : quality === 'mid' ? 300 : 400;
     const trunk = new THREE.InstancedMesh(geos.trunk, trunkMat, count);
     const foliage = new THREE.InstancedMesh(geos.foliage, foliageMat, count);
     const dummy = new THREE.Object3D();
@@ -169,9 +155,7 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     const col = new THREE.Color();
     const c = [0, 0, 0];
     let placed = 0, tries = 0;
-    // 숲 클러스터: 초록색(숲/초원) 육지에만 듬성듬성
     const clusters = [];
-    // 중앙(플레이어가 바라보는 곳) 주변 숲 군락 먼저
     for (let i = 0; i < 140 && clusters.length < 12; i++) {
       const a = rnd() * Math.PI * 2, r = 10 + rnd() * 26;
       const x = Math.cos(a) * r, z = Math.sin(a) * r;
@@ -196,12 +180,12 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
       const a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * cl.rad;
       const x = cl.x + Math.cos(a) * r, z = cl.z + Math.sin(a) * r;
       if (Math.abs(x) > halfSize * 0.9 || Math.abs(z) > halfSize * 0.9) continue;
-      if (Math.hypot(x, z) < 11) continue; // 중앙(건물/내 캐릭터) 근처는 비움
+      if (Math.hypot(x, z) < 11) continue;
       const y = field.heightAt(x, z);
       const hAbove = y - field.waterYAt(x, z);
       if (hAbove < 1.5) continue;
       field.colorAt(x, z, y, 0, 0, c);
-      if (!(c[1] > c[0] * 1.04 && c[1] > c[2] + 20)) continue; // 초록 지대만
+      if (!(c[1] > c[0] * 1.04 && c[1] > c[2] + 20)) continue;
       const h = (2.1 + rnd() * 1.9) * H;
       dummy.position.set(x, y - 0.08, z);
       dummy.quaternion.setFromUnitVectors(up, up);
@@ -225,32 +209,6 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     trees = { count: placed, trunk, foliage };
   }
 
-  // --- 비행기 2대 (천천히 궤도 비행, 날개폭 6.5H) ---
-  const planes = [];
-  {
-    const defs = [
-      { bodyHex: '#eee7d6', wingHex: '#cf4a2b', accentHex: '#8e2a22', radius: 50, alt: maxH + 14, speed: 0.05, theta: 1.5 },
-      { bodyHex: '#d9e5f1', wingHex: '#2f6bdc', accentHex: '#1d3d8c', radius: 42, alt: maxH + 20, speed: 0.04, theta: 2.55 }
-    ];
-    for (const d of defs) {
-      const { group, prop } = createAirplane({ bodyHex: d.bodyHex, wingHex: d.wingHex, accentHex: d.accentHex, clayNormal: textures.clayNormal });
-      group.scale.setScalar((5.4 * H) / 1.12);
-      scene.add(group);
-      planes.push({ ...d, group, prop, phaseOff: rnd() * 6.28 });
-    }
-  }
-  function updatePlanes(dt, time) {
-    for (const p of planes) {
-      p.theta += dt * p.speed;
-      const cx = Math.cos(p.theta) * p.radius, cz = Math.sin(p.theta) * p.radius;
-      const tx = -Math.sin(p.theta), tz = Math.cos(p.theta);
-      p.group.position.set(cx, p.alt + Math.sin(time * 0.5 + p.phaseOff) * 0.6, cz);
-      p.group.rotation.set(0, Math.atan2(tx, tz), 0);
-      p.group.rotateZ(0.18 + Math.sin(time * 0.6 + p.phaseOff) * 0.06);
-      p.prop.rotation.z += dt * 38;
-    }
-  }
-
   // --- 구름 ---
   const clouds = createClayClouds(scene, { count: 6, span: 130, altitude: maxH + 44, scale: 9, seed, wind: 1.1 });
 
@@ -269,7 +227,7 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
   const INTRO_POSE = { focus: { x: 0, z: 0 }, dist: 150, az: 16, el: 64 };
   rig.setPose(DEFAULT_POSE);
 
-  // --- 동적 상태 반영 (유닛/건물/차량) ---
+  // --- 동적 상태 반영 (실제 소유 영토의 건물·유닛·노드·항공기만) ---
   let currentTerritory = null;
   let lastSig = '';
   function clearGroup(g) {
@@ -279,65 +237,153 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
       g.remove(ch);
     }
   }
+  function addLabel(text, color, x, y, z, height, dot) {
+    const sp = makeLabelSprite(text, { color: '#eef3fb', dot, fontSize: 44 }, height);
+    sp.position.set(x, y, z);
+    scene.add(sp);
+    return sp;
+  }
   function applyState(state) {
     if (!state || !state.ok) return;
-    // 앵커를 포함하는 내 영토(또는 가장 가까운 영토) 찾기
-    let terr = state.territories.find((t) => t._containsAnchor) || null;
-    if (!terr) {
-      // 위경도 최근접
+    // 앵커 최근접 영토 (소유 정보 표시용)
+    let anchorTerr = state.territories.find((t) => t._containsAnchor) || null;
+    if (!anchorTerr) {
       let best = null, bd = 1e9;
       for (const t of state.territories) {
         const d = Math.hypot((t.lat - lat0) * 111, (t.lng - lng0) * Math.cos(lat0 * Math.PI / 180) * 111);
         if (d < bd) { bd = d; best = t; }
       }
-      terr = best;
+      anchorTerr = best;
     }
-    currentTerritory = terr;
-    const sig = terr ? JSON.stringify([terr.code, terr.owner && terr.owner.pid, terr.buildings.map((b) => [b.id, b.type, b.status, Math.round(b.remain)]), terr.units.map((u) => [u.id, u.kind, u.mine, u.colorHex])]) : '';
+    currentTerritory = anchorTerr;
+    // 창 안에 들어오는 소유 영토만 렌더링
+    const inWin = [];
+    for (const t of state.territories) {
+      if (!t.owner) continue;
+      const [cx, cz] = field.fromLatLng(t.lat, t.lng);
+      if (Math.abs(cx) > halfSize * 1.12 || Math.abs(cz) > halfSize * 1.12) continue;
+      inWin.push({ t, cx, cz });
+    }
+    const sigParts = [anchorTerr ? anchorTerr.code : ''];
+    for (const { t, cx, cz } of inWin) {
+      sigParts.push([t.code, t.owner.pid,
+        t.buildings.map((b) => [b.id, b.type, b.status, Math.ceil(b.remain / 5)]).join(';'),
+        (t.units || []).map((u) => [u.id, u.kind, u.mine, u.colorHex, u.role, u.gather ? [u.gather.phase, u.gather.res, u.gather.trips].join(',') : ''].join(',')).join(';'),
+        (t.nodes || []).length].join('|'));
+    }
+    const sig = sigParts.join('||');
     if (sig === lastSig) return;
     lastSig = sig;
-    // 기존 동적 엔티티 제거 (장식 주민 제외)
+
+    // 기존 동적 엔티티 제거
     for (let i = men.length - 1; i >= 0; i--) {
-      if (men[i].deco) continue;
       menGroup.remove(men[i].mesh.root);
+      men[i].mesh.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
       men.splice(i, 1);
     }
-    clearGroup(bldGroup); clearGroup(vehGroup);
-    buildingsBuilt = 0; vehiclesBuilt = 0;
-    if (!terr) { ensureVillagers(); return; }
-    const tlat = terr.lat, tlng = terr.lng;
-    // 건물
-    for (const b of terr.buildings) {
-      if (!b.mine && !terr.owner) continue;
-      const g = createBuildingMesh(b.type, textures.clayNormal);
-      const [la, lo] = unitGeo(tlat, tlng, b.x, b.z);
-      const [lx, lz] = localOfGeo(la, lo);
-      g.position.set(lx, field.heightAt(lx, lz) - 0.1, lz);
-      g.rotation.y = b.rot || 0;
-      const s = H;
-      const building = b.status === 'building';
-      g.scale.setScalar(building ? s * 0.55 : s);
-      if (building) g.traverse((o) => o.material && (o.material.transparent = true, o.material.opacity = 0.72));
-      bldGroup.add(g);
-      buildingsBuilt++;
-    }
-    // 유닛
-    for (const u of terr.units) {
-      const [la, lo] = unitGeo(tlat, tlng, u.x || 0, u.z || 0);
-      const [lx, lz] = localOfGeo(la, lo);
-      if (Math.abs(lx) > halfSize * 1.05 || Math.abs(lz) > halfSize * 1.05) continue;
-      if (u.kind === 'stickman') {
-        addStickman({ colorHex: u.colorHex, equip: u.equip, x: lx, z: lz, name: u.name, unitId: u.id, pid: u.pid, isOwn: u.mine });
-      } else {
-        const v = createVehicle(u.kind, textures.clayNormal, u.colorHex);
-        v.group.position.set(lx, field.heightAt(lx, lz) - 0.05, lz);
-        v.group.scale.setScalar(H * 0.92);
-        v.group.rotation.y = (u.id * 1.7) % 6.28;
-        vehGroup.add(v.group);
-        vehiclesBuilt++;
+    clearGroup(bldGroup); clearGroup(vehGroup); clearGroup(nodeGroup);
+    for (const p of planes) scene.remove(p.group);
+    planes = [];
+    spinners.length = 0;
+    buildingsBuilt = 0; vehiclesBuilt = 0; nodesBuilt = 0;
+
+    for (const { t, cx, cz } of inWin) {
+      const tlat = t.lat, tlng = t.lng;
+      // 건물 (공사 중이면 부지·비계 + 반투명 골조)
+      for (const b of t.buildings || []) {
+        const [lx, lz] = localOfUnit(tlat, tlng, b.x, b.z);
+        const by = field.heightAt(lx, lz);
+        const g = createBuildingMesh(b.type, textures.clayNormal);
+        g.position.set(lx, by - 0.1, lz);
+        g.rotation.y = b.rot || 0;
+        const building = b.status === 'building';
+        g.scale.setScalar(building ? H * 0.62 : H);
+        if (building) {
+          g.traverse((o) => { if (o.isMesh) { o.material = o.material.clone(); o.material.transparent = true; o.material.opacity = 0.55; } });
+          const sc = createScaffold(textures.clayNormal);
+          sc.position.set(lx, by - 0.08, lz);
+          sc.rotation.y = b.rot || 0;
+          sc.scale.setScalar(H * 0.8);
+          sc.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = shadows; } });
+          bldGroup.add(sc);
+        }
+        g.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = shadows; } });
+        bldGroup.add(g);
+        buildingsBuilt++;
+      }
+      // 자원 노드
+      let ni = 0;
+      for (const n of t.nodes || []) {
+        const [lx, lz] = localOfUnit(tlat, tlng, n.x, n.z);
+        let nx = lx, nz = lz;
+        if (field.isWater(nx, nz)) {
+          // 물 위면 조금 안쪽/주변 육지로 옮겨 배치
+          let found = false;
+          for (let r = 0.4; r <= 3.2 && !found; r += 0.4) {
+            for (let a = 0; a < 8; a++) {
+              const ax = lx + Math.cos(a * Math.PI / 4 + ni) * r, az = lz + Math.sin(a * Math.PI / 4 + ni) * r;
+              if (!field.isWater(ax, az) && field.heightAt(ax, az) - field.waterYAt(ax, az) > 0.25) { nx = ax; nz = az; found = true; break; }
+            }
+          }
+        }
+        const ng = createResourceNode(n.res, n.kind, textures.clayNormal);
+        ng.position.set(nx, Math.max(field.heightAt(nx, nz), field.waterYAt(nx, nz)) - 0.05, nz);
+        ng.rotation.y = (ni * 1.7 + n.idx) % 6.28;
+        ng.scale.setScalar(H * 0.5);
+        ng.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
+        nodeGroup.add(ng);
+        nodesBuilt++;
+        ni++;
+      }
+      // 유닛
+      for (const u of t.units || []) {
+        if (u.kind === 'stickman') {
+          let ux = u.x || 0, uz = u.z || 0;
+          let work = 0;
+          if (u.gather && (u.gather.phase === 'gather' || u.gather.phase === 'return')) { ux = u.gather.x; uz = u.gather.z; work = u.gather.phase === 'gather' ? 1 : 0; }
+          const [lx, lz] = localOfUnit(tlat, tlng, ux, uz);
+          if (Math.abs(lx) > halfSize * 1.05 || Math.abs(lz) > halfSize * 1.05) continue;
+          addStickman({ colorHex: u.colorHex, equip: u.mine ? u.equip : (u.equip || null), x: lx, z: lz, name: u.name, unitId: u.id, pid: u.pid, isOwn: u.mine, role: u.role, work, heading: u.heading });
+        } else if (AIR_KINDS.has(u.kind)) {
+          // 실제로 제작된 항공기만 영토 위를 선회
+          if (planes.length >= 4) continue;
+          const { group, prop } = createAirplane({ bodyHex: '#e6edf3', wingHex: u.colorHex || '#cf4a2b', accentHex: '#3b4048', clayNormal: textures.clayNormal });
+          group.scale.setScalar((5.4 * H) / 1.12);
+          scene.add(group);
+          planes.push({ group, prop, cx, cz, radius: 11 + planes.length * 2.5, alt: Math.max(field.heightAt(cx, cz), 0) + 15 + planes.length * 2, theta: planes.length * 2.1, speed: 0.32 + planes.length * 0.05, phaseOff: planes.length * 1.7 });
+          vehiclesBuilt++;
+        } else if (NAVAL_KINDS.has(u.kind)) {
+          // 실제로 만든 선박만 가장 가까운 바다에 띄운다
+          let wx = null, wz = null;
+          for (let r = 2; r <= 14 && wx == null; r += 1.5) {
+            for (let a = 0; a < 16; a++) {
+              const ax = cx + Math.cos(a * Math.PI / 8) * r, az = cz + Math.sin(a * Math.PI / 8) * r;
+              if (Math.abs(ax) < halfSize && Math.abs(az) < halfSize && field.isWater(ax, az) && field.depthAt(ax, az) > 0.1) { wx = ax; wz = az; break; }
+            }
+          }
+          if (wx == null) { wx = cx; wz = cz; }
+          const v = createVehicle(u.kind, textures.clayNormal, u.colorHex);
+          v.group.position.set(wx, Math.max(field.heightAt(wx, wz), field.waterYAt(wx, wz)) - 0.05, wz);
+          v.group.scale.setScalar(H * 0.92);
+          v.group.rotation.y = (u.id * 1.7) % 6.28;
+          v.group.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = shadows; } });
+          vehGroup.add(v.group);
+          for (const sp of v.spinners) spinners.push(sp);
+          vehiclesBuilt++;
+        } else {
+          const [lx, lz] = localOfUnit(tlat, tlng, u.x || 0, u.z || 0);
+          if (Math.abs(lx) > halfSize * 1.05 || Math.abs(lz) > halfSize * 1.05) continue;
+          const v = createVehicle(u.kind, textures.clayNormal, u.colorHex);
+          v.group.position.set(lx, field.heightAt(lx, lz) - 0.05, lz);
+          v.group.scale.setScalar(H * 0.92);
+          v.group.rotation.y = (u.id * 1.7) % 6.28;
+          v.group.traverse((o) => { if (o.isMesh) { o.castShadow = shadows; o.receiveShadow = shadows; } });
+          vehGroup.add(v.group);
+          for (const sp of v.spinners) spinners.push(sp);
+          vehiclesBuilt++;
+        }
       }
     }
-    ensureVillagers();
   }
 
   // --- 마커 ---
@@ -377,14 +423,27 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
     return null;
   }
 
+  function updatePlanes(dt, time) {
+    for (const p of planes) {
+      p.theta += dt * p.speed;
+      const x = p.cx + Math.cos(p.theta) * p.radius, z = p.cz + Math.sin(p.theta) * p.radius;
+      const tx = -Math.sin(p.theta), tz = Math.cos(p.theta);
+      p.group.position.set(x, p.alt + Math.sin(time * 0.5 + p.phaseOff) * 0.6, z);
+      p.group.rotation.set(0, Math.atan2(tx, tz), 0);
+      p.group.rotateZ(0.18 + Math.sin(time * 0.6 + p.phaseOff) * 0.06);
+      p.prop.rotation.z += dt * 38;
+    }
+  }
+
   function update(dt, time) {
     timeUniform.value = time;
     rig.update(dt);
     rig.apply(camera);
     if (water) water.userData.setTime(time);
-    for (const m of men) poseStickman(m.mesh, { walk: 0, phase: m.phase + time * 0.8, t: time, seed: m.seed });
+    for (const m of men) poseStickman(m.mesh, { walk: 0, phase: m.phase + time * 0.8, t: time, seed: m.seed, work: m.work });
     updatePlanes(dt, time);
     clouds.update(dt, time);
+    for (const sp of spinners) sp.obj.rotation[sp.axis] += dt * sp.speed;
   }
 
   function getState() {
@@ -395,11 +454,12 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
       biome: field.biomeClass,
       water: hasWater,
       trees: trees.count,
-      men: men.filter((m) => !m.deco).length,
-      villagers: men.filter((m) => m.deco).length,
+      men: men.length,
+      villagers: 0,
       menColors: [...new Set(men.map((m) => m.colorHex))].length,
       buildings: buildingsBuilt,
       vehicles: vehiclesBuilt,
+      nodes: nodesBuilt,
       planes: planes.length,
       territory: currentTerritory ? currentTerritory.code : null,
       owner: currentTerritory && currentTerritory.owner ? currentTerritory.owner.pid : null,
@@ -429,9 +489,10 @@ export function buildRegionWorld({ renderer, quality = 'high', anchor, earth, te
   }
 
   return {
-    kind: 'region', scene, camera, rig, field, terrain, water, marker, men, planes, trees, sky: null,
+    kind: 'region', scene, camera, rig, field, terrain, water, marker, men, trees, sky: null,
     H, halfSize, anchor: { lat: lat0, lng: lng0 },
     DEFAULT_POSE, INTRO_POSE,
-    setMarker, pick, update, getState, applyState, setOwnerTint, dispose, ensureVillagers
+    setMarker, pick, update, getState, applyState, setOwnerTint, dispose,
+    get planes() { return planes; }
   };
 }

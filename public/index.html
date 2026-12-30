@@ -53,8 +53,12 @@
         <div><dt>바이옴</dt><dd id="infoBiome" data-testid="info-biome">—</dd></div>
       </dl>
       <div class="terr-box" id="terrBox" data-testid="terr-box" hidden></div>
+      <div class="terr-box" id="statusBox" data-testid="status-box" hidden>
+        <div class="terr-row"><span class="k">상태</span><span id="manStatus" data-testid="man-status">대기</span></div>
+      </div>
       <div class="info-actions" id="infoActions" hidden>
         <button id="btnApproach" data-testid="btn-approach" type="button">이 지점 확대</button>
+        <button id="btnGather" data-testid="btn-gather" type="button" hidden>이 자원 채집 지시</button>
         <button id="btnClaim" class="ghost" data-testid="btn-claim" type="button" hidden>점령 파견</button>
         <button id="btnAttack" class="ghost" data-testid="btn-attack" type="button" hidden>공격 준비</button>
       </div>

@@ -33,10 +33,7 @@ export function vec3ToLatLng(v) {
 }
 function pickQuality(pref) {
   if (pref === 'high' || pref === 'mid' || pref === 'low') return pref;
-  const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-  const small = Math.min(window.innerWidth, window.innerHeight) < 760;
-  if (coarse || small) return 'low';
-  if (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) return 'mid';
+  // v2.1.0 — 모바일도 데스크톱과 같은 최고 화질로 렌더링 (저화질 자동 강하는 제거)
   return 'high';
 }
 const SEGMENTS = { high: [768, 384], mid: [576, 288], low: [384, 192] };
@@ -113,32 +110,21 @@ function makeAtmosphere() {
 }
 
 // ---------------------------------------------------------------------------
-// 지구본 미니어처 졸라맨 (1차 확대의 극소형 캐릭터)
+// 지구본 미니어처 졸라맨 (실제 접속한 플레이어만 — 가짜 타인·비행기 없음)
 // ---------------------------------------------------------------------------
-const MAN_SPECS = [
-  { id: 'g1', color: 0, lat: 37.56, lng: 126.97, city: '서울', isPlayer: true },
-  { id: 'g2', color: 1, lat: 35.18, lng: 129.07, city: '부산' },
-  { id: 'g3', color: 2, lat: 35.68, lng: 139.69, city: '도쿄' },
-  { id: 'g4', color: 3, lat: 31.23, lng: 121.47, city: '상하이' },
-  { id: 'g5', color: 4, lat: 39.90, lng: 116.40, city: '베이징' },
-  { id: 'g6', color: 5, lat: 28.61, lng: 77.21, city: '델리' },
-  { id: 'g7', color: 6, lat: 30.04, lng: 31.24, city: '카이로' },
-  { id: 'g8', color: 7, lat: 48.86, lng: 2.35, city: '파리' }
-];
-
 class StickmanEntity {
-  constructor(spec, { clayNormal, meshRadius, scene, colorHex }) {
+  constructor(spec, { clayNormal, meshRadius, scene, colorHex, group }) {
     this.spec = spec;
     this.id = spec.id;
-    this.color = PLAYER_COLORS[spec.color];
-    this.hex = colorHex || this.color.hex;
-    this.name = `${this.color.ko} 졸라맨`;
-    this.city = spec.city;
+    this.color = PLAYER_COLORS[0];
+    this.hex = colorHex || '#dc1f1a';
+    this.name = spec.name || '졸라맨';
+    this.city = spec.city || '';
     this.isPlayer = !!spec.isPlayer;
     this.meshRadius = meshRadius;
     this.mesh = createStickman({ colorHex: this.hex, clayNormal, unitHeight: HERO_H });
     this.lat = spec.lat; this.lng = spec.lng; this.seed = Math.random(); this.phase = Math.random() * 6.28;
-    scene.add(this.mesh.root);
+    (group || scene).add(this.mesh.root);
     this.place();
   }
   place() {
@@ -157,6 +143,7 @@ class StickmanEntity {
     poseStickman(this.mesh, { walk: 0, phase: this.phase, t: time, seed: this.seed });
   }
 }
+const AIR_KINDS = new Set(['fighter', 'transport_plane', 'helicopter', 'scout_drone']);
 
 // ---------------------------------------------------------------------------
 // 메인: 지구본 월드 생성
@@ -302,9 +289,28 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
   const fillOff = new THREE.Vector3(0.85, -0.35, 0.45).normalize().multiplyScalar(9);
   const rimOff = new THREE.Vector3(0.35, 0.55, -0.9).normalize().multiplyScalar(9);
 
-  // --- 미니어처 ---
+  // --- 실존 플레이어 미니어처 (초기에는 0명 — 입장 시 내 졸라맨 1명만 등장) ---
   const clayNormal = makeClayNormalTexture(256);
-  const men = MAN_SPECS.map((spec) => new StickmanEntity(spec, { clayNormal, meshRadius, scene }));
+  const menGroup = new THREE.Group(); scene.add(menGroup);
+  const men = [];
+  let playerSig = '';
+  function setPlayers(state) {
+    const players = (state && state.players) || [];
+    const terrs = (state && state.territories) || [];
+    const list = [];
+    for (const p of players) {
+      const owned = terrs.filter((t) => t.owner && t.owner.pid === p.pid);
+      if (!owned.length) continue;
+      const spot = owned.find((t) => t.buildings && t.buildings.length > 0) || owned[0];
+      list.push({ pid: p.pid, hex: p.colorHex || '#dc1f1a', name: p.nickname, lat: spot.lat, lng: spot.lng, city: spot.name, isPlayer: !!(state.me && state.me.pid === p.pid) });
+    }
+    const sig = list.map((x) => [x.pid, x.hex, x.name, x.lat, x.lng, x.city].join(':')).join('|');
+    if (sig === playerSig) return;
+    playerSig = sig;
+    for (const m of men) { menGroup.remove(m.mesh.root); m.mesh.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); }
+    men.length = 0;
+    for (const p of list) men.push(new StickmanEntity({ id: p.pid, lat: p.lat, lng: p.lng, city: p.city, name: p.name, isPlayer: p.isPlayer }, { clayNormal, meshRadius, scene, colorHex: p.hex, group: menGroup }));
+  }
 
   // 나무 (수 대폭 축소 — 숲 구간에만 듬성듬성)
   const trees = (() => {
@@ -318,7 +324,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     const foliage = new THREE.InstancedMesh(geos.foliage, foliageMat, count);
     const rnd = mulberry32(44117);
     const dummy = new THREE.Object3D(); const up = new THREE.Vector3(0, 1, 0); const col = new THREE.Color();
-    const cleared = (lat, lng) => MAN_SPECS.some((m) => Math.hypot((lat - m.lat) * Math.cos(m.lat * Math.PI / 180), lng - m.lng) < 3.2);
+    const cleared = (lat, lng) => men.some((m) => Math.hypot((lat - m.lat) * Math.cos(m.lat * Math.PI / 180), lng - m.lng) < 3.2);
     const clusters = [];
     // 동아시아 클러스터 몇 개 + 전 세계 초록 육지
     for (let i = 0; i < 4; i++) clusters.push({ lat: 31 + rnd() * 12, lng: 114 + rnd() * 24, rad: 1.4 + rnd() * 1.4 });
@@ -371,25 +377,35 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     return { trunk, foliage, count: i };
   })();
 
-  // 비행기 2대
-  const planes = (() => {
-    const rnd = mulberry32(777);
-    const defs = [
-      { bodyHex: '#eee7d6', wingHex: '#cf4a2b', accentHex: '#8e2a22', span: 0.0324, speed: 0.020, alt: 1.100, viaA: latLngToVec3(37.56, 126.97, 1).normalize(), viaB: latLngToVec3(-33.87, 151.21, 1).normalize(), phase: 0.25 },
-      { bodyHex: '#d9e5f1', wingHex: '#2f6bdc', accentHex: '#1d3d8c', span: 0.030, speed: 0.016, alt: 1.089, viaA: latLngToVec3(30.04, 31.24, 1).normalize(), viaB: latLngToVec3(48.86, 2.35, 1).normalize(), phase: 2.2 }
-    ];
-    const out = [];
-    for (const d of defs) {
-      const { group, prop } = createAirplane({ bodyHex: d.bodyHex, wingHex: d.wingHex, accentHex: d.accentHex, clayNormal });
-      group.scale.setScalar(d.span / 1.12);
-      scene.add(group);
-      const n = new THREE.Vector3().crossVectors(d.viaA, d.viaB).normalize();
-      const e1 = d.viaA.clone().addScaledVector(n, -d.viaA.dot(n)).normalize();
-      const e2 = new THREE.Vector3().crossVectors(n, e1).normalize();
-      out.push({ ...d, group, prop, n, e1, e2, theta: d.phase, phaseOff: rnd() * 6.28 });
+  // 비행기: 실제로 공항에서 항공기를 제작한 플레이어가 있을 때만 그 영토 위를 난다 (기본 0대)
+  let planes = [];
+  let planeSig = '';
+  function setPlanes(state) {
+    const list = [];
+    for (const t of (state && state.territories) || []) {
+      for (const u of t.units || []) if (AIR_KINDS.has(u.kind)) list.push({ key: u.id + ':' + t.code, lat: t.lat, lng: t.lng, hex: u.colorHex || '#cf4a2b' });
     }
-    return out;
-  })();
+    list.sort((a, b) => (a.key < b.key ? -1 : 1));
+    const capped = list.slice(0, 4);
+    const sig = capped.map((x) => x.key + ':' + x.hex).join('|');
+    if (sig === planeSig) return;
+    planeSig = sig;
+    for (const p of planes) scene.remove(p.group);
+    planes = [];
+    const rnd = mulberry32(777);
+    capped.forEach((it, i) => {
+      const center = latLngToVec3(it.lat, it.lng, 1).normalize();
+      const other = latLngToVec3(Math.max(-80, Math.min(80, it.lat + 18)), it.lng + 35, 1).normalize();
+      const accentHex = '#' + new THREE.Color(it.hex).multiplyScalar(0.55).getHexString();
+      const { group, prop } = createAirplane({ bodyHex: '#eee7d6', wingHex: it.hex, accentHex, clayNormal });
+      group.scale.setScalar(0.0324 / 1.12);
+      scene.add(group);
+      const n = new THREE.Vector3().crossVectors(center, other).normalize();
+      const e1 = center.clone().addScaledVector(n, -center.dot(n)).normalize();
+      const e2 = new THREE.Vector3().crossVectors(n, e1).normalize();
+      planes.push({ group, prop, n, e1, e2, theta: rnd() * 6.28, phaseOff: rnd() * 6.28, alt: 1.098 + i * 0.006, speed: 0.016 });
+    });
+  }
   function updateAirplanes(dt, time) {
     const pos = new THREE.Vector3(), fwd = new THREE.Vector3(), up = new THREE.Vector3(), right = new THREE.Vector3();
     const m = new THREE.Matrix4();
@@ -683,10 +699,12 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
   }
 
   return {
-    kind: 'globe', quality: q, scene, camera, controls, globe, men, trees, planes, marker, selRing, sampler,
+    kind: 'globe', quality: q, scene, camera, controls, globe, men, trees, marker, selRing, sampler,
     textures: { imgs, loaded },
     fitDistance, step1Distance, setView, cancelTween, update, pick, setMarker, selectMan, clearSelection,
     drawOwnership, setFlags, screenOf, getState, resize,
+    applyState(state) { setPlayers(state); setPlanes(state); },
+    get planes() { return planes; },
     get zone() { return zone; },
     set onZone(cb) { onZoneCb = cb; },
     get autoRotate() { return controls.autoRotate; },

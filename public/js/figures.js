@@ -197,8 +197,8 @@ export function createStickman({ colorHex, clayNormal, unitHeight }) {
   return { root, body, head, torso, armL, armR, legL, legR, mat, colorHex };
 }
 
-// 졸라맨 포즈 애니메이션 (walk: 0..1, phase: 걷기 위상, t: 초, swim: 0..1 수영)
-export function poseStickman(m, { walk = 0, phase = 0, t = 0, seed = 0, swim = 0 }) {
+// 졸라맨 포즈 애니메이션 (walk: 0..1, phase: 걷기 위상, t: 초, swim: 0..1 수영, work: 0..1 도끼질·곡괭이질·망치질)
+export function poseStickman(m, { walk = 0, phase = 0, t = 0, seed = 0, swim = 0, work = 0 }) {
   const s = Math.sin(phase), c = Math.sin(phase + Math.PI);
   const breathe = Math.sin(t * 2.0 + seed * 6.2831);
   const idleSway = Math.sin(t * 1.25 + seed * 4.7);
@@ -214,6 +214,20 @@ export function poseStickman(m, { walk = 0, phase = 0, t = 0, seed = 0, swim = 0
   m.head.rotation.x = -walk * 0.05;
   const bs = 1 + (1 - walk) * breathe * 0.022;
   m.torso.scale.set(0.118, 0.172 * bs, 0.125);
+  if (work > 0.01) {
+    // 채집/건설: 도끼·곡괭이·망치를 두 손으로 들어 올렸다가 내려치는 동작
+    const lerp = (a, b, k) => a + (b - a) * k;
+    const swing = Math.sin(phase * 2);
+    const chop = -1.55 + swing * 0.95;
+    m.armR.rotation.x = lerp(m.armR.rotation.x, chop, work);
+    m.armL.rotation.x = lerp(m.armL.rotation.x, chop + 0.35, work);
+    m.armR.rotation.z = lerp(m.armR.rotation.z, 0.12, work);
+    m.armL.rotation.z = lerp(m.armL.rotation.z, -0.12, work);
+    m.body.rotation.x = lerp(m.body.rotation.x, 0.16 + Math.max(0, -swing) * 0.14, work);
+    m.body.position.y = lerp(m.body.position.y, -Math.abs(swing) * 0.02, work);
+    m.legL.rotation.x = lerp(m.legL.rotation.x, 0.18, work);
+    m.legR.rotation.x = lerp(m.legR.rotation.x, -0.22, work);
+  }
   if (swim > 0.01) {
     // 수영: 팔은 물을 휘젓고 다리는 차며 몸을 수평으로
     const lerp = (a, b, k) => a + (b - a) * k;

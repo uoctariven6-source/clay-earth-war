@@ -1,6 +1,6 @@
-// EARTH DOMINION v2.0.0 — 클라이언트 오케스트레이터
-// 4단계 씬 재구성(지구본 → 1차 → 2차 지역 월드 → 3차 미니어처 월드) + 더블 탭 쑥 들어가기 + 축소하기
-// + 정식 게임 루프(입장·자원·건물·제작·연구·군대·전투·영토·멀티플레이) + 조이스틱/수영 생존 게이지
+// EARTH DOMINION v2.1.0 — 클라이언트 오케스트레이터
+// 4단계 독립 고화질 씬(지구본 → 1차 → 2차 지역 월드 → 3차 미니어처 월드) + 더블 탭 쑥 들어가기 + 축소하기
+// + 초기화된 월드(실제 플레이어만) + 왕복 채집(이동→채집→운반→납품) + 느린 건설/제작 대기열
 import * as THREE from 'three';
 import { createGlobeWorld, latLngToVec3, vec3ToLatLng } from './globe.js';
 import { buildRegionWorld, REGION_HALF_DEG } from './regionworld.js';
@@ -8,6 +8,7 @@ import { buildMiniWorld } from './miniworld.js';
 import { makeSculptNormalTexture, makeMottleTexture } from './claytextures.js';
 import { PLAYER_COLORS, makeClayNormalTexture } from './figures.js';
 import { easeInOutCubic, easeInCubic, easeOutCubic, easeInOutQuad } from './worldkit.js';
+import { RES_KO, RES_COLOR, ACTIVITY_KO } from './labels.js';
 
 const $ = (s) => document.querySelector(s);
 const canvas = $('#globe');
@@ -20,6 +21,7 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const STEP_NAMES = ['전체', '1차', '2차', '3차'];
 const RES_SHORT = { iron: '철광석', copper: '구리', coal: '석탄', gold: '금', stone: '석재', wood: '목재', food: '식량', oil: '석유', rare: '희귀' };
+const fmtSec = (s) => { s = Math.max(0, Math.ceil(Number(s) || 0)); return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`; };
 
 let renderer = null;
 let quality = 'high';
@@ -38,6 +40,7 @@ let stage = 0;
 let busy = false;
 let lastT = performance.now();
 let frameCount = 0;
+let renderPaused = false; // 자동화/저사양 환경에서 렌더만 잠시 멈춤 (시뮬레이션·입력은 계속)
 let lastPoint = null;          // 마지막으로 선택/진입한 지점 {lat,lng}
 let regionAnchor = null;       // 2차 월드 앵커
 let miniAnchor = null;         // 3차 월드 앵커
@@ -174,6 +177,8 @@ function applyGameState(st) {
   selectedManUnitId = selectedManUnitId; // 유지
   // 플레이어 칩 / 자원 바
   updateHud();
+  // 지구본: 실제 플레이어 졸라맨·항공기만 반영
+  if (globe) globe.applyState(st);
   // 영토 소유권 오버레이(지구본) + 깃발
   const sig = st.territories.map((t) => t.code + ':' + (t.owner ? t.owner.colorHex : '')).join(',');
   if (sig !== ownershipSig) {
@@ -192,6 +197,7 @@ function applyGameState(st) {
   }
   // 카드/시트 갱신
   if (cardTarget && !$('#infoCard').hidden) refreshCardTerritory();
+  if (cardTarget && cardTarget.type === 'man' && !$('#infoCard').hidden) updateManStatusUi();
   if (ui.sheetTab && !$('#sheet').hidden) {
     const ae = document.activeElement;
     if (!ae || !$('#sheet').contains(ae)) renderSheet();
@@ -290,6 +296,10 @@ function onMiniEvent(ev) {
     if (now - (onMiniEvent._lastSwim || 0) > 9000) {
       onMiniEvent._lastSwim = now;
       showToast('🌊 수영 중 — 수영 체력이 줄어듭니다. 체력이 다하면 해안으로 구조됩니다.', '', 2600);
+    }
+  } else if (ev.type === 'cancel-gather') {
+    if (ev.unitId != null) {
+      apiPost('/api/ed/gather', { unitId: ev.unitId, nodeId: null }).then(() => refreshState()).catch(() => {});
     }
   }
 }
@@ -495,7 +505,7 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.0 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.1 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
@@ -620,13 +630,14 @@ function clearPendingTap() { if (singleTimer) { clearTimeout(singleTimer); singl
 function handleTap(x, y) {
   if (busy) return;
   const now = performance.now();
-  const isDouble = lastTap && (now - lastTap.t) < 620 && Math.hypot(x - lastTap.x, y - lastTap.y) < 46;
+  // 느린 프레임(모바일)에서도 두 번째 탭을 놓치지 않도록 0.9초 창
+  const isDouble = lastTap && (now - lastTap.t) < 900 && Math.hypot(x - lastTap.x, y - lastTap.y) < 60;
   if (isDouble) { clearPendingTap(); lastTap = null; handleDoubleTap(x, y); return; }
   lastTap = { x, y, t: now };
   if (stage >= 3) { clearPendingTap(); handleSingleTap(x, y); return; } // 3차: 즉시 선택/이동
   // 0~2차: 두 번째 탭(더블 탭)을 놓치지 않도록 카드 열기를 잠시 보류
   clearPendingTap();
-  singleTimer = setTimeout(() => { singleTimer = null; lastTap = null; if (!busy) handleSingleTap(x, y); }, 640);
+  singleTimer = setTimeout(() => { singleTimer = null; lastTap = null; if (!busy) handleSingleTap(x, y); }, 950);
 }
 
 function handleDoubleTap(x, y) {
@@ -668,6 +679,7 @@ function handleSingleTap(x, y) {
     const hit = miniWorld.pick(x, y);
     if (!hit) return;
     if (hit.type === 'man') { selectMiniMan(hit.man); return; }
+    if (hit.type === 'node') { selectMiniNode(hit.node); return; }
     // 선택한 내 졸라맨이 있으면 지면 탭 = 걷기/수영 이동 (보조 조작)
     const sel = miniWorld.men.find((m) => m.unitId === miniWorld.selectedUnit);
     if (sel && sel.isOwn) {
@@ -726,13 +738,21 @@ function terrBoxHtml(terr) {
   const def = (terr.defenseBase || 0) + terr.buildings.reduce((s, b) => s + (b.status === 'done' ? ({ barracks: 15, milbase: 40, radar: 25, repairshop: 10, airport: 10, harbor: 15 }[b.type] || 0) : 0), 0);
   parts.push(`<div class="terr-row"><span class="k">방어력 · 주둔</span><span>${def} · 유닛 ${terr.units.length}</span></div>`);
   const inc = terr.income || {};
-  const top = Object.entries(inc).sort((a, b) => b[1] - a[1]).slice(0, 4);
-  parts.push(`<div class="terr-row"><span class="k">주요 자원</span><span class="terr-res" data-testid="terr-res">${top.map(([k, v]) => `<span>${RES_SHORT[k] || k} ${v}/분</span>`).join('')}</span></div>`);
+  const nodes = terr.nodes || [];
+  if (nodes.length) {
+    const agg = {};
+    for (const n of nodes) agg[n.res] = (agg[n.res] || 0) + n.amount;
+    const top = Object.entries(agg).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    parts.push(`<div class="terr-row"><span class="k">채집 자원</span><span class="terr-res" data-testid="terr-res">${top.map(([k, v]) => `<span>${RES_SHORT[k] || k} ${v}/회</span>`).join('')}</span></div>`);
+  } else {
+    const top = Object.entries(inc).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    parts.push(`<div class="terr-row"><span class="k">주요 자원</span><span class="terr-res" data-testid="terr-res">${top.map(([k, v]) => `<span>${RES_SHORT[k] || k}</span>`).join('')}</span></div>`);
+  }
   if (terr.buildings.length) {
     const rows = terr.buildings.slice(0, 6).map((b) => {
       const info = meta ? meta.buildings.find((x) => x.id === b.type) : null;
       const ko = info ? info.ko : b.type;
-      if (b.status === 'building') return `<div class="terr-bld"><b>${ko}</b><span>건설 중 ${Math.max(0, Math.ceil(b.remain))}초</span></div>`;
+      if (b.status === 'building') { const pct = Math.round((1 - b.remain / Math.max(0.01, b.total)) * 100); return `<div class="terr-bld"><b>${ko}</b><span>건설 중 ${pct}% · ${fmtSec(b.remain)}</span></div>`; }
       return `<div class="terr-bld"><b>${ko}</b><span>완공</span></div>`;
     }).join('');
     parts.push(`<div class="terr-blds">${rows}${terr.buildings.length > 6 ? `<div class="terr-bld"><span>외 ${terr.buildings.length - 6}개</span></div>` : ''}</div>`);
@@ -741,7 +761,8 @@ function terrBoxHtml(terr) {
 }
 
 function refreshCardTerritory() {
-  if (!cardTarget || cardTarget.type === 'walk' || !gameState) return;
+  if (!cardTarget || cardTarget.type === 'walk' || cardTarget.type === 'node' || !gameState) return;
+  if (cardTarget.type === 'node') return;
   const terr = territoryFor(cardTarget.lat, cardTarget.lng);
   const box = $('#terrBox');
   if (terr) { box.innerHTML = terrBoxHtml(terr); box.hidden = false; cardTarget.code = terr.code; cardTarget.terrName = terr.name; }
@@ -754,9 +775,10 @@ function refreshCardTerritory() {
 }
 
 function syncCardButtons(terr) {
-  const btnApproach = $('#btnApproach'), btnClaim = $('#btnClaim'), btnAttack = $('#btnAttack');
+  const btnApproach = $('#btnApproach'), btnClaim = $('#btnClaim'), btnAttack = $('#btnAttack'), btnGather = $('#btnGather');
   const actions = $('#infoActions');
   actions.hidden = false;
+  btnGather.hidden = true;
   // 확대 버튼
   if (stage < 3) {
     btnApproach.hidden = false;
@@ -768,7 +790,7 @@ function syncCardButtons(terr) {
     if (!terr.owner) btnClaim.hidden = false;
     else if (!terr.mine) btnAttack.hidden = false;
   }
-  actions.hidden = btnApproach.hidden && btnClaim.hidden && btnAttack.hidden;
+  actions.hidden = btnApproach.hidden && btnClaim.hidden && btnAttack.hidden && btnGather.hidden;
 }
 
 function selectPoint(lat, lng, kind, hit) {
@@ -776,6 +798,8 @@ function selectPoint(lat, lng, kind, hit) {
   cardTarget = { type: 'point', lat, lng };
   selectedGlobeMan = null;
   if (globe) globe.selectMan(null);
+  if (miniWorld) miniWorld.selectNode(null);
+  $('#statusBox').hidden = true;
   if (kind === 'globe') globe.setMarker(lat, lng);
   const card = $('#infoCard');
   card.hidden = false;
@@ -813,7 +837,8 @@ function selectGlobeMan(man) {
   selectedGlobeMan = man;
   globe.selectMan(man);
   globe.setMarker(null);
-  cardTarget = { type: 'man', lat: man.lat, lng: man.lng };
+  cardTarget = { type: 'man', lat: man.lat, lng: man.lng, unitId: null };
+  $('#statusBox').hidden = true;
   $('#infoCard').hidden = false;
   $('#infoKicker').textContent = '졸라맨 (지구본 미니어처)';
   $('#infoTitle').textContent = `${man.name} · ${man.city}`;
@@ -840,12 +865,14 @@ function selectMiniMan(man) {
     man.lat = la; man.lng = lo;
   }
   miniWorld.selectMan(man.unitId);
+  miniWorld.selectNode(null);
   selectedManUnitId = man.unitId;
   miniWorld.setMarker(null);
-  cardTarget = { type: 'man', lat: man.lat, lng: man.lng };
+  cardTarget = { type: 'man', lat: man.lat, lng: man.lng, unitId: man.unitId };
+  const tokenNow = infoToken;
   $('#infoCard').hidden = false;
   const own = man.isOwn;
-  $('#infoKicker').textContent = man.deco ? '마을 주민 (클레이 졸라맨)' : own ? '플레이어 · 클레이 졸라맨' : '다른 플레이어의 졸라맨';
+  $('#infoKicker').textContent = own ? '플레이어 · 클레이 졸라맨' : '다른 플레이어의 졸라맨';
   $('#infoTitle').textContent = `${man.name}`;
   $('#infoLatLng').textContent = formatLatLng(man.lat, man.lng);
   if (man.unitId != null && gameState) {
@@ -856,18 +883,91 @@ function selectMiniMan(man) {
     $('#terrBox').hidden = true;
     fillRows({ continent: '—', subregion: '—', country: '—', biome: miniWorld.field.biomeAt(man.x, man.z) });
   }
-  $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true;
+  $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
   $('#infoActions').hidden = true;
   $('#infoFoot').textContent = own
-    ? '왼쪽 아래 조이스틱을 밀어 걷거나 수영하세요. 바다에서는 수영 체력이 줄어들며, 다하면 해안으로 구조됩니다.'
-    : (man.deco ? '이 마을 주민은 조종할 수 없습니다. 내 졸라맨을 탭해 선택하세요.' : '다른 플레이어의 졸라맨입니다.');
+    ? '조이스틱으로 걷거나 바다를 수영하세요(체력 소모). 자원 노드를 탭해 그 자원을 채집하도록 지시할 수 있습니다 — 가서 캐고 돌아와야 창고에 적재됩니다.'
+    : '다른 플레이어의 졸라맨입니다.';
   if (own) lastPoint = { lat: man.lat, lng: man.lng };
+  updateManStatusUi();
   syncJoystickUi();
   if (own && man.unitId != null) geocode(man.lat, man.lng).then((data) => {
     if (tokenNow !== infoToken) return;
     fillRows({ continent: data.continent ? data.continent.ko : '—', subregion: data.subregion ? data.subregion.ko : '—', country: data.country ? data.country.nameKo : '—', biome: miniWorld ? miniWorld.field.biomeAt(man.x, man.z) : '—' });
   }).catch(() => {});
-  var tokenNow = infoToken;
+}
+
+// 졸라맨 정보 카드의 상태 줄 (이동 중 / 채집 중 / 운반 중 / 건설 중)
+function updateManStatusUi() {
+  const box = $('#statusBox'), el = $('#manStatus');
+  if (!miniWorld || !cardTarget || cardTarget.type !== 'man' || cardTarget.unitId == null) { box.hidden = true; return; }
+  const ent = miniWorld.men.find((m) => m.unitId === cardTarget.unitId);
+  if (!ent) { box.hidden = true; return; }
+  box.hidden = false;
+  let text = '대기';
+  if (ent.gatherSim) {
+    const g = ent.gatherSim;
+    const rk = RES_KO[g.res] || g.res;
+    if (g.phase === 'to_node') text = `이동 중 → ${rk} 노드 (${Math.ceil(g.remain)}초)`;
+    else if (g.phase === 'gather') text = `채집 중 · ${rk} (남은 ${Math.ceil(g.remain)}초)`;
+    else text = `운반 중 · ${rk} (기지까지 ${Math.ceil(g.remain)}초 · 납품 ${g.trips}회)`;
+  } else if (ent.job) {
+    text = ent.activity === 'build' ? '건설 중 (망치질)' : '건설 부지로 이동 중';
+  } else if (ent.activity === 'walking' || ent.walking) {
+    text = '이동 중';
+  } else if (ent.swimming) {
+    text = `수영 중 · 체력 ${Math.round(ent.stamina)}%`;
+  }
+  el.textContent = text;
+}
+
+// 3차 월드: 자원 노드 선택 → 정보 카드 + "이 자원 채집 지시" 버튼
+function selectMiniNode(node) {
+  if (!miniWorld) return;
+  infoToken++;
+  miniWorld.selectNode(node.id);
+  miniWorld.selectMan(null);
+  selectedManUnitId = null;
+  miniWorld.setMarker(null);
+  const [la, lo] = miniWorld.field.toLatLng(node.lx, node.lz);
+  cardTarget = { type: 'node', node, lat: la, lng: lo };
+  $('#infoCard').hidden = false;
+  $('#infoKicker').textContent = '채집 자원 노드';
+  $('#infoTitle').textContent = `${RES_KO[node.res] || node.res} · ${node.kindKo}`;
+  $('#infoLatLng').textContent = formatLatLng(la, lo);
+  fillRows({ continent: '—', subregion: '—', country: '—', biome: miniWorld.field.biomeAt(node.lx, node.lz) });
+  const travel = Math.round((Math.hypot(node.x, node.z) / 2.1) * 10) / 10;
+  const total = Math.round((travel * 2 + node.gatherSec) * 10) / 10;
+  const bonus = node.gatherSec;
+  $('#terrBox').innerHTML = `<div class="terr-row"><span class="k">자원</span><b style="color:${RES_COLOR[node.res] || '#fff'}">${RES_KO[node.res] || node.res}</b></div>
+    <div class="terr-row"><span class="k">1회 채집량</span><span>${node.amount}</span></div>
+    <div class="terr-row"><span class="k">채집 시간</span><span>${bonus}초</span></div>
+    <div class="terr-row"><span class="k">왕복 예상</span><span>이동 ${travel}초 × 2 + 채집 ${bonus}초 = ${total}초</span></div>`;
+  $('#terrBox').hidden = false;
+  $('#statusBox').hidden = true;
+  $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true;
+  const btnG = $('#btnGather');
+  btnG.hidden = false;
+  btnG.textContent = '이 자원 채집 지시';
+  $('#infoActions').hidden = false;
+  $('#infoFoot').textContent = '지시한 졸라맨이 이 노드까지 걸어가 채집하고, 자원을 들고 기지(창고)로 돌아와 납품해야 창고에 적재됩니다.';
+  syncJoystickUi();
+}
+
+async function assignGatherFromNode() {
+  if (!cardTarget || cardTarget.type !== 'node' || !miniWorld || !gameState) return;
+  const node = cardTarget.node;
+  const tcode = miniWorld.getState().territory;
+  if (!tcode) { showToast('채집할 영토가 없습니다.', 'err'); return; }
+  const stick = gameState.myUnits.filter((u) => u.kind === 'stickman' && u.tcode === tcode);
+  if (!stick.length) { showToast('이 영토에 채집을 지시할 졸라맨이 없습니다.', 'err'); return; }
+  let unit = stick.find((u) => u.id === miniWorld.selectedUnit) || stick.find((u) => !u.gather) || stick[0];
+  const r = await apiPost('/api/ed/gather', { unitId: unit.id, nodeId: node.id });
+  if (!r.ok) { showToast(r.error || '채집 지시 실패', 'err'); return; }
+  showToast(`⛏️ ${unit.name} → ${RES_KO[node.res]} ${node.kindKo} 채집 출발 (왕복 ${r.trip.total}초 · 1회 ${node.amount})`, 'ok', 3000);
+  await refreshState();
+  const m = miniWorld && miniWorld.men.find((x) => x.unitId === unit.id);
+  if (m) selectMiniMan(m);
 }
 
 function clearSelection() {
@@ -875,10 +975,11 @@ function clearSelection() {
   cardTarget = null;
   selectedGlobeMan = null;
   if (globe) globe.selectMan(null);
-  if (miniWorld) { miniWorld.selectMan(null); miniWorld.setMarker(null); }
+  if (miniWorld) { miniWorld.selectMan(null); miniWorld.selectNode(null); miniWorld.setMarker(null); }
   if (regionWorld) regionWorld.setMarker(null);
   selectedManUnitId = null;
   $('#infoCard').hidden = true;
+  $('#statusBox').hidden = true;
   syncJoystickUi();
 }
 
@@ -895,6 +996,7 @@ $('#btnClaim').addEventListener('click', async () => {
   if (!cardTarget || !cardTarget.code) return;
   await claimTerritory(cardTarget.code);
 });
+$('#btnGather').addEventListener('click', () => { assignGatherFromNode(); });
 $('#btnAttack').addEventListener('click', () => {
   if (!cardTarget || !cardTarget.code) return;
   ui.milTarget = cardTarget.code;
@@ -955,12 +1057,12 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.0 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.1 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
     '연속 두 번 터치하면 2차 확대(새로 빚은 지역 클레이 월드)로 쑥 들어갑니다',
     '연속 두 번 터치하면 3차 확대(초근접 미니어처 월드) · 드래그로 둘러보기',
-    '졸라맨을 탭 → 조이스틱으로 이동 · 바다는 수영(체력 소모) · 지면 탭 이동도 가능'
+    '졸라맨 탭 → 조이스틱 이동 · 자원 노드 탭 → 채집 지시(왕복 후 납품) · 바다는 수영(체력 소모)'
   ];
   $('#hint').textContent = hints[stage];
   const rot = isAutoRotate();
@@ -1149,12 +1251,20 @@ function renderCharTab() {
       const opts = `<option value="none">${ko}: 없음</option>` + items.map((e) => `<option value="${e.id}" ${eq[slot] === e.id ? 'selected' : ''}>${e.ko} +${slot === 'weapon' ? '공' + e.attack : '방' + e.defense} (보유 ${inv[e.id]})</option>`).join('');
       eqHtml += `<select class="mini-select" data-act="equip" data-unit="${u.id}" data-slot="${slot}" data-testid="equip-${u.id}-${slot}">${opts}</select>`;
     }
+    const uTerr = st.territories.find((t) => t.code === u.tcode);
+    const uNodes = uTerr ? (uTerr.nodes || []) : [];
+    const gCur = u.gather ? u.gather.nodeId : '';
+    const gOpts = `<option value="">채집 안 함</option>` + uNodes.map((n) => `<option value="${n.id}" ${gCur === n.id ? 'selected' : ''}>${RES_KO[n.res] || n.res} · ${n.kindKo} (${n.amount}/회)</option>`).join('');
+    const gText = u.gather ? ` · ${u.gather.phase === 'to_node' ? '이동 중' : u.gather.phase === 'gather' ? '채집 중' : '운반 중'} (${RES_KO[u.gather.res] || u.gather.res}, 납품 ${u.gather.trips}회)` : '';
     html += `<div class="item-card" data-unit-card="${u.id}">
       <div class="item-head"><span class="item-name">${u.name} <span class="item-sub">#${u.id}</span></span><span class="tag">${terrName(u.tcode)}</span></div>
-      <div class="item-stats">공격 ${u.stats.attack} · 방어 ${u.stats.defense} · 사거리 ${u.stats.range} · 역할 ${(meta.roles.find((r) => r.key === u.role) || {}).ko || u.role}</div>
+      <div class="item-stats">공격 ${u.stats.attack} · 방어 ${u.stats.defense} · 사거리 ${u.stats.range} · 역할 ${(meta.roles.find((r) => r.key === u.role) || {}).ko || u.role}${gText}</div>
       <div class="item-actions">
         <select class="mini-select" data-act="role" data-unit="${u.id}" data-testid="role-${u.id}">${roleOpts.replace(`value="${u.role}"`, `value="${u.role}" selected`)}</select>
         <button class="mini-btn primary" data-act="focus-unit" data-unit="${u.id}" data-testid="focus-unit-${u.id}">3차에서 조종</button>
+      </div>
+      <div class="item-actions">
+        <select class="mini-select" data-act="gather-node" data-unit="${u.id}" data-testid="gather-${u.id}">${gOpts}</select>
       </div>
       <div class="item-actions">${eqHtml}</div>
     </div>`;
@@ -1168,7 +1278,7 @@ function renderCharTab() {
     }
     html += `</div>`;
   }
-  html += `<p class="item-desc" style="margin-top:10px">역할: 채집 +10% 생산 · 건설 +10% 속도 · 연구 +10% 속도 · 전투 공격/방어 보정 · 정찰 사거리 보정. 장비는 [생산]에서 제작하면 자동으로 보관함에 들어옵니다.</p>`;
+  html += `<p class="item-desc" style="margin-top:10px">역할: 채집 + 채집 대상 노드로 왕복(이동→채집→운반→납품) · 건설 + 건설 속도 · 연구 + 연구 속도 · 전투 공격/방어 보정 · 정찰 사거리 보정. 채집은 가서 캐고 기지로 돌아와 납품해야 창고에 적재됩니다.</p>`;
   return html;
 }
 
@@ -1185,10 +1295,10 @@ function renderBuildTab() {
   if (!blds.length) html += `<div class="empty">아직 건물이 없습니다. 아래에서 첫 건물을 지어보세요.</div>`;
   for (const b of blds) {
     const info = meta.buildings.find((x) => x.id === b.type);
-    const pct = b.status === 'building' ? Math.round((1 - b.remain / b.total) * 100) : 100;
-    html += `<div class="list-row" data-bld="${b.type}"><div class="grow"><div class="name">${info ? info.ko : b.type}</div><div class="sub">${info ? info.desc : ''}</div>${b.status === 'building' ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}</div><span class="tag ${b.status === 'done' ? 'ok' : 'warn'}">${b.status === 'done' ? '완공' : `건설 중 ${Math.ceil(b.remain)}초`}</span></div>`;
+    const pct = b.status === 'building' ? Math.max(0, Math.min(100, Math.round((1 - b.remain / Math.max(0.01, b.total)) * 100))) : 100;
+    html += `<div class="list-row" data-bld="${b.type}"><div class="grow"><div class="name">${info ? info.ko : b.type}</div><div class="sub">${info ? info.desc : ''}</div>${b.status === 'building' ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ''}</div><span class="tag ${b.status === 'done' ? 'ok' : 'warn'}">${b.status === 'done' ? '완공' : `공사 중 ${pct}% · ${fmtSec(b.remain)}`}</span></div>`;
   }
-  const tiers = [[1, '기초 건물'], [2, '중급 건물 (작업장 필요)'], [3, '고급 건물 (연구소 필요)']];
+  const tiers = [[1, '기초 건물 (45초~1분 30초)'], [2, '중급 건물 (2분~4분 · 작업장 필요)'], [3, '고급 건물 (5분~8분 · 연구소 필요)']];
   for (const [tier, title] of tiers) {
     html += `<div class="grp-title">${title}</div><div class="card-grid">`;
     for (const b of meta.buildings.filter((x) => x.tier === tier)) {
@@ -1198,7 +1308,7 @@ function renderBuildTab() {
       const btn = !reqOk ? `<button class="mini-btn" disabled>${meta.buildings.find((x) => x.id === b.req).ko} 필요</button>`
         : `<button class="mini-btn primary" data-act="build" data-type="${b.id}" data-tcode="${terr.code}" data-testid="build-${b.id}" ${afford ? '' : 'disabled'}>${hasIt ? '추가 건설' : '건설'}</button>`;
       html += `<div class="item-card ${reqOk ? '' : 'locked'}" data-building="${b.id}">
-        <div class="item-head"><span class="item-name">${b.ko}</span><span class="tag">${b.sec}초${b.def ? ` · 방어 +${b.def}` : ''}</span></div>
+        <div class="item-head"><span class="item-name">${b.ko}</span><span class="tag">${fmtSec(b.sec)}${b.def ? ` · 방어 +${b.def}` : ''}</span></div>
         <div class="item-desc">${b.desc}</div>
         <div class="item-cost">비용: <b>${costHtml(b.cost)}</b></div>
         <div class="item-actions">${btn}</div>
@@ -1216,11 +1326,15 @@ function renderCraftTab() {
   const tech = st.me.research || {};
   let html = '';
   if (st.crafting.length) {
-    for (const c of st.crafting) {
+    st.crafting.forEach((c, ci) => {
       const info = meta.equipment.find((x) => x.id === c.item) || meta.stickman;
-      const pct = Math.round((1 - c.remain / c.total) * 100);
-      html += `<div class="list-row" data-crafting="${c.item}"><div class="grow"><div class="name">생산 중: ${info.ko}</div><div class="progress"><i style="width:${pct}%"></i></div><div class="sub">남은 시간 ${Math.ceil(c.remain)}초</div></div><span class="tag warn">생산 중</span></div>`;
-    }
+      if (ci === 0) {
+        const pct = Math.max(0, Math.min(100, Math.round((1 - c.remain / Math.max(0.01, c.total)) * 100)));
+        html += `<div class="list-row" data-crafting="${c.item}"><div class="grow"><div class="name">제작 중: ${info.ko}</div><div class="progress"><i style="width:${pct}%"></i></div><div class="sub">${pct}% · 남은 시간 ${fmtSec(c.remain)}</div></div><span class="tag warn">제작 중</span></div>`;
+      } else {
+        html += `<div class="list-row" data-craft-queue="${c.item}"><div class="grow"><div class="name">대기 ${ci}번째: ${info.ko}</div><div class="sub">앞 품목 완료 후 시작 · 예상 ${fmtSec(c.total)}</div></div><span class="tag">대기</span></div>`;
+      }
+    });
   } else {
     html += `<div class="empty">생산 대기 중인 품목이 없습니다.</div>`;
   }
@@ -1235,7 +1349,7 @@ function renderCraftTab() {
       : (item.id === 'stickman' ? `기본 졸라맨 · 유닛 한도 ${st.me.unitCap.used}/${st.me.unitCap.cap}` : `공격 ${item.attack} · 사거리 ${item.range} · 방어 ${item.defense} · 속도 ${item.speed}`);
     const lock = !reqOk ? `${reqBuilding ? reqBuilding.ko : item.req} 필요` : !techOk ? `${meta.research.find((r) => r.id === item.tech).ko} 연구 필요` : '';
     const btn = lock ? `<button class="mini-btn" disabled>${lock}</button>`
-      : `<button class="mini-btn primary" data-act="craft" data-item="${item.id}" data-testid="craft-${item.id}" ${afford ? '' : 'disabled'}>제작 ${item.sec}초</button>`;
+      : `<button class="mini-btn primary" data-act="craft" data-item="${item.id}" data-testid="craft-${item.id}" ${afford ? '' : 'disabled'}>제작 ${fmtSec(item.sec)}</button>`;
     return `<div class="item-card ${lock ? 'locked' : ''}" data-item="${item.id}">
       <div class="item-head"><span class="item-name">${item.ko}${owned ? ` <span class="item-sub">보유 ${owned}</span>` : ''}</span><span class="tag">${stats}</span></div>
       <div class="item-desc">${item.desc}${item.upkeep && Object.keys(item.upkeep).length ? ` · 유지비 ${costHtml(item.upkeep)}/분` : ''}</div>
@@ -1244,6 +1358,7 @@ function renderCraftTab() {
     </div>`;
   }
   html += `<div class="grp-title">졸라맨 훈련</div><div class="card-grid">${card(meta.stickman)}</div>`;
+  html += `<p class="item-desc">제작은 대기열에 최대 5개까지 쌓이며, 앞 품목부터 순서대로 천천히 완성됩니다(무기·장비 35초~3분 20초).</p>`;
   const groups = [['personal', '개인 장비 · 무기 13종 (무기 제작소 / 장비 제작소)'], ['ground', '지상 장비 6종'], ['naval', '해상 장비 5종 (항구)'], ['air', '항공 장비 4종 (공항)']];
   for (const [cat, title] of groups) {
     html += `<div class="grp-title">${title}</div><div class="card-grid">${meta.equipment.filter((e) => e.cat === cat).map((e) => card(e)).join('')}</div>`;
@@ -1364,7 +1479,14 @@ $('#sheetBody').addEventListener('change', async (e) => {
   if (!act) return;
   if (act === 'role') {
     const r = await apiPost('/api/ed/role', { unitId: Number(t.dataset.unit), role: t.value });
-    if (!r.ok) showToast(r.error, 'err'); else { showToast('역할을 변경했습니다.', 'ok', 1200); await refreshState(); }
+    if (!r.ok) showToast(r.error, 'err'); else { showToast(r.value === 'gather' ? '채집 역할 — 가까운 나무 노드로 출발합니다.' : '역할을 변경했습니다.', 'ok', 1600); await refreshState(); renderSheet(); }
+  } else if (act === 'gather-node') {
+    const uid = Number(t.dataset.unit);
+    const r = await apiPost('/api/ed/gather', { unitId: uid, nodeId: t.value || null });
+    if (!r.ok) showToast(r.error || '채집 지시 실패', 'err');
+    else if (t.value) showToast(`⛏️ 채집 지시 — 왕복 ${r.trip.total}초 · 1회 ${r.node.amount}`, 'ok', 2000);
+    else showToast('채집을 중단했습니다.', '', 1500);
+    await refreshState(); renderSheet();
   } else if (act === 'equip') {
     const r = await apiPost('/api/ed/equip', { unitId: Number(t.dataset.unit), slot: t.dataset.slot, item: t.value });
     if (!r.ok) showToast(r.error, 'err'); else { showToast('장비를 변경했습니다.', 'ok', 1200); await refreshState(); }
@@ -1384,21 +1506,21 @@ $('#sheetBody').addEventListener('click', async (e) => {
     b.disabled = true;
     const r = await apiPost('/api/ed/build', { tcode: b.dataset.tcode, type: b.dataset.type });
     if (!r.ok) showToast(r.error || '건설 실패', 'err');
-    else { showToast(`🏗️ ${meta.buildings.find((x) => x.id === b.dataset.type).ko} 건설 시작 (${r.building.remain}초)`, 'ok'); }
+    else { showToast(`🏗️ ${meta.buildings.find((x) => x.id === b.dataset.type).ko} 공사 시작 — ${fmtSec(r.building.remain)} (졸라맨이 부지로 이동해 망치질합니다)`, 'ok', 2600); }
     await refreshState();
     renderSheet();
   } else if (act === 'craft') {
     b.disabled = true;
     const r = await apiPost('/api/ed/craft', { item: b.dataset.item });
     if (!r.ok) showToast(r.error || '제작 실패', 'err', 3000);
-    else { const ko = (meta.equipment.find((x) => x.id === b.dataset.item) || meta.stickman).ko; showToast(`🔨 ${ko} 생산 시작 (${r.crafting.remain}초)`, 'ok'); }
+    else { const ko = (meta.equipment.find((x) => x.id === b.dataset.item) || meta.stickman).ko; showToast(`🔨 ${ko} 제작 대기열 등록 — ${r.queued ? '대기 ' + r.queued + '번째 · ' : ''}${fmtSec(r.crafting.remain)}`, 'ok', 2400); }
     await refreshState();
     renderSheet();
   } else if (act === 'research') {
     b.disabled = true;
     const r = await apiPost('/api/ed/research', { tech: b.dataset.tech });
     if (!r.ok) showToast(r.error || '연구 실패', 'err', 3000);
-    else showToast(`📚 ${meta.research.find((x) => x.id === b.dataset.tech).ko} 연구 시작 (${r.research_queue.remain}초)`, 'ok');
+    else showToast(`📚 ${meta.research.find((x) => x.id === b.dataset.tech).ko} 연구 시작 (${fmtSec(r.research_queue.remain)})`, 'ok');
     await refreshState();
     renderSheet();
   } else if (act === 'focus-unit') {
@@ -1500,10 +1622,19 @@ function setLoaderProgress(p) {
   $('#loaderSub').textContent = pct + '%';
 }
 
+function sizeRenderer() {
+  if (!renderer) return;
+  const w = canvas.clientWidth || window.innerWidth;
+  const h = canvas.clientHeight || window.innerHeight;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(w, h, false);
+}
+
 async function boot() {
   try {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // v2.1.0 — 네이티브 고해상도 백버퍼(캔버스 실제 픽셀 크기)로 선명하게 렌더링 (모바일 포함)
+    sizeRenderer();
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.04;
@@ -1581,6 +1712,7 @@ function setupJoinUi() {
 }
 
 window.addEventListener('resize', () => {
+  sizeRenderer();
   if (globe) { globe.resize(); applyAspect(globe.camera); }
   if (regionWorld) applyAspect(regionWorld.camera);
   if (miniWorld) applyAspect(miniWorld.camera);
@@ -1597,12 +1729,17 @@ function frame(now) {
   let w = activeWorld();
   if (w) {
     w.update(dt, time);
-    renderer.render(w.scene, w.camera);
+    if (!renderPaused) renderer.render(w.scene, w.camera);
   }
   frameCount++;
   window.__clayFrames = frameCount;
   if (stage === 3 && frameCount % 5 === 0) updateStaminaUi();
+  if (stage === 3 && frameCount % 15 === 0 && cardTarget && cardTarget.type === 'man') updateManStatusUi();
   if (stage === 3) positionSyncTick(dt);
+  // 3차 월드에서 서버 상태가 오면 건설 진행률·채집 위상을 보정하기 위해 주기적으로 카드 갱신
+  if (stage === 3 && frameCount % 30 === 0 && cardTarget && cardTarget.type === 'node' && miniWorld) {
+    // no-op (card stays)
+  }
 }
 setInterval(() => { if (token && !wsOpen && Date.now() - lastStateFetch > 2500) refreshState(); }, 3000);
 
@@ -1611,7 +1748,9 @@ setInterval(() => { if (token && !wsOpen && Date.now() - lastStateFetch > 2500) 
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.0.0',
+    version: '2.1.0',
+    pauseRender: () => { renderPaused = true; },
+    resumeRender: () => { renderPaused = false; },
     get transitions() { return transitionsLog; },
     get lastTransition() { return lastTransition; },
     get busy() { return busy; },
@@ -1626,6 +1765,8 @@ function makeTestApi() {
     singleTap: (x, y) => handleSingleTap(x, y),
     selectMiniMan: (unitId) => { const m = miniWorld && miniWorld.men.find((e) => e.unitId === unitId); if (m) { miniWorld.selectMan(unitId); selectMiniMan(m); } },
     selectMan: (id) => { if (miniWorld) { miniWorld.selectMan(id); const m = miniWorld.men.find((e) => e.unitId === id); if (m) selectMiniMan(m); } },
+    selectNode: (id) => { if (miniWorld) { const n = miniWorld.nodes.find((e) => e.id === id); if (n) selectMiniNode(n); } },
+    assignGather: (unitId, nodeId) => apiPost('/api/ed/gather', { unitId, nodeId }),
     selectPoint: (lat, lng, kind) => selectPoint(lat, lng, kind || 'globe'),
     walkTo: (x, z) => miniWorld && miniWorld.walkTo(x, z),
     setInput: (dx, dy) => miniWorld && miniWorld.setInput(dx, dy),
@@ -1636,10 +1777,11 @@ function makeTestApi() {
     openSheet, closeSheet,
     territoryAt: (lat, lng) => { const t = territoryFor(lat, lng); return t ? { code: t.code, units: t.units.length, mineUnits: t.units.filter((u) => u.mine).length, blds: t.buildings.length, lat: t.lat, lng: t.lng } : null; },
     snapAt: (lat, lng) => snapAnchorForMini(lat, lng),
+    snapshot() { return this.getState(); },
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.0.0', stage, world: activeKind, busy, joined, quality,
+        version: '2.1.0', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {
@@ -1650,6 +1792,7 @@ function makeTestApi() {
         online: gameState ? gameState.online.length : 0,
         triangles: renderer ? renderer.info.render.triangles : 0,
         autoRotate: isAutoRotate(),
+        renderer: renderer ? { pixelRatio: renderer.getPixelRatio(), w: renderer.domElement.width, h: renderer.domElement.height, cssW: renderer.domElement.clientWidth, cssH: renderer.domElement.clientHeight } : null,
         card: { visible: !$('#infoCard').hidden, title: $('#infoTitle').textContent, kicker: $('#infoKicker').textContent, terr: $('#terrName') ? ($('#terrName').textContent || '') : '', biome: $('#infoBiome').textContent },
         sheet: { open: !$('#sheet').hidden, tab: ui.sheetTab },
         region: regionWorld ? { ...regionWorld.getState(), ownerHex: regionWorld.ownerHex, anchorCode: regionWorld.anchorCode } : null,

@@ -1,10 +1,17 @@
-# EARTH DOMINION — Clay Earth War v2.0.0
+# EARTH DOMINION — Clay Earth War v2.1.0
 
 점토(클레이) 질감의 3D 지구본 위에서 **단계별로 새로 빚어지는 세상**을 오가며 플레이하는 실시간 클레이 3D 전쟁 게임입니다.
 
 - 라이브: https://clay-earth-war.onrender.com
 - 저장소: https://github.com/uoctariven6-source/clay-earth-war
 - 스택: Node.js 20 + Express + pg + ws(WebSocket) + Three.js r169(로컬 번들) + Neon Postgres(무료) + Render Free (Virginia)
+
+## v2.1.0 핵심 — 고화질 전 단계 · 완전 초기화 · 실제 왕복 채집 · 천천히 짓는 건설
+
+- **전 단계 최고 화질 (모바일 포함)**: `renderer.setSize()` 누락으로 캔버스 백버퍼가 300×150으로 고정돼 있던 원인을 고쳐 **네이티브 픽셀 버퍼 + `setPixelRatio(min(dpr, 2))` + 안티앨리어싱**으로 선명하게 렌더링합니다. 모바일 자동 저화질(LITE) 강하를 없애 지구본 768 세그먼트(0·1차), 2차 288 격자, 3차 320 격자 클레이 지형을 모바일에서도 그대로 씁니다. 0·1차(지구본), 2차(지역 월드), 3차(초근접 월드)는 각 스케일에 맞춘 독립 고해상도 씬이며 게임 상태만 동기화합니다.
+- **완전 초기화**: 장식용 더미 비행기(지구본·2차·3차 각 2대)와 멀티 컬러 가짜 주민 졸라맨을 전부 제거했습니다. 지구본·2차·3차 월드에는 **실제 플레이어가 보유·건설·제작한 것만** 보입니다 — 혼자 입장해 아무것도 안 지으면 내 졸라맨 1명뿐이고, 다른 실제 플레이어가 접속하거나 공항에서 항공기, 항구에서 선박을 실제로 제작했을 때만 그 비행기·배·타 플레이어 졸라맨이 나타납니다. 프로덕션 DB도 초기화(플레이어 0·비점령) 상태로 배포합니다.
+- **실제 왕복 자원 채집**: 가만히 있어도 자원이 차오르던 영토 자동 생산을 없앴습니다(시작 자원도 목재 10·석재 5·식량 20의 극소량). 영토마다 12개의 **3D 자원 노드**(나무·숲, 광맥(철·구리·석탄·금·희귀), 채석장, 농지, 유정)가 배치되고, 3차 월드에서 노드를 탭하거나 [캐릭터] 탭에서 대상을 고르면 졸라맨이 ① 노드까지 걸어가고(이동 중) ② 도끼·곡괭이·괭이·렌치로 채집하고(채집 중) ③ 통나무·광석 등 3D 자원을 등에 지고 기지로 돌아와(운반 중) ④ 창고에 납품한 만큼만 자원이 적재됩니다(왕복 자동 반복). 서버 틱이 이 사이클을 계산해 오프라인에도 완료한 왕복 횟수만큼만 정산합니다.
+- **천천히 진행되는 건설·제작**: 건물 건설 시간이 기초 45~90초(거주지 55초·작업장 80초), 중급 2~4분(연구소 180초), 고급 5~8분(공항 420초·고급 연구 시설 450초)으로 늘어났습니다. 건설을 시작하면 3D 공사 부지(받침 판·말뚝·비계)에 반투명 골조가 진행률만큼 지어지고 "🏗 공사 중 N% · 남은 시간" 스프라이트가 표시되며, 건설 담당 졸라맨이 부지로 걸어가 망치질합니다. 무기·장비 제작은 35초~3분 20초가 걸리고 최대 5개까지 **제작 대기열**에 쌓여 앞 품목부터 순서대로 완성됩니다([생산] 탭에 진행률·남은 시간·"대기 N번째" 표시).
 
 ## v2.0.0 핵심 — 단계별 씬 재구성 (연속 두 번 터치로 "쑥 들어가기")
 
@@ -38,7 +45,7 @@
 
 ## API 요약
 
-- `GET /api/health` → `{ ok, name, version: "2.0.0", db }`
+- `GET /api/health` → `{ ok, name, version: "2.1.0", db }`
 - `GET /api/ed/meta` — 자원·건물·장비·연구·역할 카탈로그
 - `POST /api/ed/join { nickname, token? }` → `{ ok, token, pid, rejoined }`
 - `GET /api/ed/state` — 플레이어·영토 175·건물·유닛·생산·이동·이벤트 스냅샷
@@ -46,6 +53,7 @@
 - `POST /api/ed/role { unitId, role }` · `POST /api/ed/equip { unitId, slot, item }`
 - `POST /api/ed/route { from, to, unitIds }` · `POST /api/ed/move { kind: claim|attack|transfer, from, to, unitIds }`
 - `POST /api/ed/position { unitId, x, z, heading }` — 3차 월드 이동 위치 동기화
+- `POST /api/ed/gather { unitId, nodeId | null }` — 자원 노드 왕복 채집 지시/해제
 - `WS /ws` — `{type:'auth', token}` → `{type:'state', state}` / `{type:'presence', online}`
 - 기존 v1 API 유지: `/api/geo/reverse`, `/api/war/*`
 
@@ -53,15 +61,15 @@
 
 ```bash
 npm test        # 단위/API/WebSocket (격리 스키마, 28개 체크)
-npm run e2e     # Playwright 실브라우저 E2E: 데스크톱 1440×900 + 모바일 390×844 (104개 체크)
+npm run e2e     # Playwright 실브라우저 E2E: 데스크톱 1440×900 + 모바일 390×844@DSF2 (98개 체크; E2E_ONLY=desktop|mobile 로 나눠 실행 가능)
 ```
 
 - 단위 테스트는 `CLAY_NEON_DATABASE_URL` 환경변수를 사용해 임시 스키마(`clay_test_*`)를 만들고 끝나면 삭제합니다. 프로덕션 `public` 스키마는 건드리지 않습니다.
-- E2E는 내부에서 서버를 임시 스키마 + `ED_TIME_SCALE=30`(시간 가속)으로 직접 띄우고, 실제 마우스/터치로 더블 탭·조이스틱·버튼을 눌러 검증합니다. 스크린샷은 `/workspace/downloads/earth-dominion-v2-*.png`.
+- E2E는 내부에서 서버를 임시 스키마 + 시간 가속으로 직접 띄우고, 실제 마우스/터치로 더블 탭·자원 노드 탭·채집 지시·건설·제작 대기열·축소하기를 검증합니다. 스크린샷은 `/workspace/downloads/earth-dominion-v2.1-*.png`.
 
 ## DB 테이블 (v2 추가, 기존 `war_*` 유지)
 
-`ed_players`, `ed_territories`, `ed_buildings`, `ed_units`, `ed_crafting`, `ed_movements`, `ed_events` — 서버 시작 시 `IF NOT EXISTS` 마이그레이션 + 영토 175개 시드(미점령 영토 좌표/생산량은 최신 정의로 갱신).
+`ed_players`, `ed_territories`, `ed_buildings`, `ed_units`, `ed_crafting`, `ed_movements`, `ed_events`, `ed_gather` — 서버 시작 시 `IF NOT EXISTS` 마이그레이션 + 영토 175개 시드(미점령 영토 좌표/생산량은 최신 정의로 갱신).
 
 ## 구조
 
