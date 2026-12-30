@@ -133,6 +133,33 @@ await t('구역 자원 노드: 본진은 기본 4종(목재·석재·식량·철
   const mountain = terrs.find((z) => z.biome === 'mountain');
   if (mountain) assert.ok(zoneResourceList(mountain, false).some((r) => ['iron', 'coal', 'rare', 'stone'].includes(r)));
 });
+await t('v2.4.0 자원 분포: 석탄 구역 65개 이상 · 6개 대륙 모두 석탄 3개 이상 · 산악/설원 석탄 필수 · 본진은 기본 4종만', () => {
+  const conts = ['아시아', '유럽', '아프리카', '북아메리카', '남아메리카', '오세아니아'];
+  const coalByCont = Object.fromEntries(conts.map((c) => [c, 0]));
+  const totals = {};
+  for (const z of terrs) {
+    const rs = zoneResourceList(z, false);
+    assert.ok(rs.length >= 2 && rs.length <= 4, `${z.code} ${rs.length}`);
+    assert.equal(new Set(rs).size, rs.length, `${z.code} 중복`);
+    if (z.biome === 'mountain' || z.biome === 'tundra') assert.ok(rs.includes('coal'), `${z.code} ${z.biome} 석탄 필수`);
+    if (z.biome === 'mountain') assert.ok(rs.includes('iron'), `${z.code} mountain iron`);
+    for (const r of rs) totals[r] = (totals[r] || 0) + 1;
+    if (rs.includes('coal')) coalByCont[z.continentKo]++;
+  }
+  assert.ok(totals.coal >= 65, `coal ${totals.coal}`);
+  for (const c of conts) assert.ok(coalByCont[c] >= 3, `${c} coal ${coalByCont[c]}`);
+  // 전 대륙에 특화 자원(석유·희귀·금·구리)도 고루 분포
+  for (const c of conts) {
+    const inC = terrs.filter((z) => z.continentKo === c);
+    const has = (r) => inC.filter((z) => zoneResourceList(z, false).includes(r)).length;
+    assert.ok(has('oil') >= 1 && has('rare') >= 1, `${c} oil/rare`);
+    assert.ok(has('gold') >= 1 && has('copper') >= 1, `${c} gold/copper`);
+  }
+  // 본진은 항상 정확히 기본 4종만
+  for (const z of terrs.slice(0, 5)) assert.deepEqual(zoneResourceList(z, true), ['wood', 'stone', 'food', 'iron']);
+  // 결정적(같은 구역은 항상 같은 목록)
+  assert.deepEqual(zoneResourceList(terrs[3], false), zoneResourceList(terrs[3], false));
+});
 
 // ---------------- 1.5) v2.3.0 동적 리센터링 · 다구역 오버레이 기하 ----------------
 console.log('[1.5/4] v2.3.0 연속 이동(리센터링)·다구역 기하');
@@ -203,11 +230,11 @@ const stateOf = async (token) => (await j('/api/ed/state?token=' + token)).body;
 
 await t('GET /api/health -> v2.3.0, db.connected', async () => {
   const { status, body } = await j('/api/health');
-  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.3.0'); assert.equal(body.db.connected, true);
+  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.4.0'); assert.equal(body.db.connected, true);
 });
 await t('GET /api/ed/meta: 장비 28 · 건물 19 · 연구 12 · 자원 9 · 동일 넓이 구역 정보(200개, 균일 면적)', async () => {
   const { body } = await j('/api/ed/meta');
-  assert.equal(body.version, '2.3.0');
+  assert.equal(body.version, '2.4.0');
   assert.equal(body.equipment.length, 28); assert.equal(body.buildings.length, 19); assert.equal(body.research.length, 12); assert.equal(body.resources.length, 9);
   assert.ok(body.nodeYield && body.nodeYield.wood === 8);
   assert.equal(body.zoneInfo.equalArea, true); assert.equal(body.zoneInfo.count, 200); assert.ok(body.zoneInfo.ratio <= 1.03);

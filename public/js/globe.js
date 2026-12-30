@@ -436,6 +436,41 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
 
   // --- 영토 깃발 (소유 영토 중심 표시) ---
   const flagGroup = new THREE.Group(); scene.add(flagGroup);
+  // --- v2.4.0 자원 찾기 표식(선택한 자원이 있는 구역 중심에 색상 핀) ---
+  const resGroup = new THREE.Group(); scene.add(resGroup);
+  const resPinTex = (() => {
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+    const g = c.getContext('2d');
+    g.beginPath(); g.arc(32, 32, 26, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+    g.lineWidth = 7; g.strokeStyle = 'rgba(4,8,16,0.85)'; g.stroke();
+    g.beginPath(); g.arc(32, 32, 9, 0, Math.PI * 2); g.fillStyle = 'rgba(4,8,16,0.55)'; g.fill();
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  })();
+  let resPinMats = [];
+  function setResourceMarkers(points, hex) {
+    for (let i = resGroup.children.length - 1; i >= 0; i--) {
+      const ch = resGroup.children[i];
+      resGroup.remove(ch);
+    }
+    for (const m of resPinMats) { try { m.dispose(); } catch (_) {} }
+    resPinMats = [];
+    if (!points || !points.length || !hex) return 0;
+    // 어두운 원석 색도 잘 보이도록 핀은 살짝 밝게
+    const pc = new THREE.Color(hex);
+    const hsl = {}; pc.getHSL(hsl);
+    pc.setHSL(hsl.h, Math.min(1, hsl.s * 1.1 + 0.12), Math.min(0.82, hsl.l + 0.28));
+    for (const p of points) {
+      const mat = new THREE.SpriteMaterial({ map: resPinTex, color: pc, transparent: true, depthTest: true, depthWrite: false, toneMapped: false, opacity: 0.96 });
+      resPinMats.push(mat);
+      const sp = new THREE.Sprite(mat);
+      sp.position.copy(latLngToVec3(p.lat, p.lng, meshRadius(p.lat, p.lng) + 0.007));
+      sp.scale.setScalar(p.hot ? 0.052 : 0.04);
+      sp.renderOrder = 4;
+      sp.userData.baseScale = sp.scale.x;
+      resGroup.add(sp);
+    }
+    return resGroup.children.length;
+  }
 
   // --- 컨트롤 ---
   const controls = new OrbitControls(camera, canvas);
@@ -558,8 +593,20 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
   // --- 소유권/국경 오버레이 그리기 (v2.2.0) ---
   // 빈 구역은 아주 은은한 구역 격자로만, 점령 구역은 플레이어 색으로 채우고
   // "같은 플레이어가 소유한 인접 구역 사이 내부 선은 합쳐" 영향력 외곽선만 선명한 국경선으로 그린다.
-  function drawOwnership(zones, ownerAt) {
+  function drawOwnership(zones, ownerAt, resFilter = null) {
     owCtx.clearRect(0, 0, OW, OH);
+    const filterRes = resFilter && resFilter.res ? resFilter.res : null;
+    const rawHex = resFilter && resFilter.hex ? resFilter.hex : '#ffffff';
+    // 어두운 자원 색(예: 석탄 #565d68)도 지구본에서 선명하게 보이도록 테두리·핀은 밝게 보정
+    const brighten = (hex, amt) => {
+      const c = new THREE.Color(hex);
+      const hsl = {}; c.getHSL(hsl);
+      c.setHSL(hsl.h, Math.min(1, hsl.s * 1.1 + 0.12), Math.min(0.88, hsl.l + amt));
+      return '#' + c.getHexString();
+    };
+    const filterHex = brighten(rawHex, 0.30);
+    const filterFill = brighten(rawHex, 0.12);
+    const matches = (z) => !!filterRes && Array.isArray(z.resources) && z.resources.includes(filterRes);
     const P = (lng, lat) => [((lng + 180) / 360) * OW, ((90 - lat) / 180) * OH];
     const trace = (ring) => {
       owCtx.beginPath();
@@ -569,15 +616,15 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
       }
       owCtx.closePath();
     };
-    // 1) 전체 구역 은은한 격자(빈 구역/경계 안내)
+    // 1) 전체 구역 은은한 격자(빈 구역/경계 안내) — 자원 필터 중에는 더 은은하게
     owCtx.lineWidth = Math.max(1, OW / 2400);
-    owCtx.strokeStyle = 'rgba(255,255,255,0.09)';
+    owCtx.strokeStyle = filterRes ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.09)';
     for (const z of zones) for (const ring of z.rings) { trace(ring); owCtx.stroke(); }
-    // 2) 점령 구역 색상 채우기
+    // 2) 점령 구역 색상 채우기 (필터 중에는 살짝 흐리게)
     for (const z of zones) {
       if (!z.owner || !z.owner.colorHex) continue;
       owCtx.fillStyle = z.owner.colorHex;
-      owCtx.globalAlpha = 0.58;
+      owCtx.globalAlpha = filterRes ? 0.26 : 0.58;
       owCtx.beginPath();
       for (const ring of z.rings) {
         for (let i = 0; i + 1 < ring.length; i += 2) {
@@ -598,7 +645,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
         const pid = z.owner.pid;
         owCtx.strokeStyle = z.owner.colorHex;
         owCtx.lineWidth = Math.max(2.2, OW / 1100);
-        owCtx.globalAlpha = 0.98;
+        owCtx.globalAlpha = filterRes ? 0.5 : 0.98;
         owCtx.beginPath();
         for (const ring of z.rings) {
           const n = ring.length;
@@ -618,6 +665,33 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
           }
         }
         owCtx.stroke();
+      }
+      owCtx.globalAlpha = 1;
+    }
+    // 4) v2.4.0 자원 필터: 일치 구역을 자원 색으로 채우고 밝은 테두리로 강조
+    if (filterRes) {
+      const hit = zones.filter(matches);
+      for (const z of hit) {
+        owCtx.fillStyle = filterFill;
+        owCtx.globalAlpha = 0.6;
+        owCtx.beginPath();
+        for (const ring of z.rings) {
+          for (let i = 0; i + 1 < ring.length; i += 2) {
+            const [x, y] = P(ring[i], ring[i + 1]);
+            if (i === 0) owCtx.moveTo(x, y); else owCtx.lineTo(x, y);
+          }
+          owCtx.closePath();
+        }
+        owCtx.fill('evenodd');
+      }
+      owCtx.globalAlpha = 1;
+      owCtx.lineJoin = 'round';
+      // 어두운 테두리(대비) + 자원 색 밝은 테두리 이중 스트로크 — 지형과 무관하게 선명하게
+      for (const pass of [{ w: Math.max(6, OW / 430), c: 'rgba(5,9,17,0.88)', a: 0.9 }, { w: Math.max(3, OW / 800), c: filterHex, a: 1 }]) {
+        owCtx.lineWidth = pass.w;
+        owCtx.strokeStyle = pass.c;
+        owCtx.globalAlpha = pass.a;
+        for (const z of hit) for (const ring of z.rings) { trace(ring); owCtx.stroke(); }
       }
       owCtx.globalAlpha = 1;
     }
@@ -703,6 +777,10 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
 
   function update(dt, time) {
     timeUniform.value = time;
+    if (resGroup.children.length) {
+      const pulse = 1 + Math.sin(time * 4.2) * 0.12;
+      for (const sp of resGroup.children) sp.scale.setScalar(sp.userData.baseScale * pulse);
+    }
     if (tween) {
       const k = Math.min(1, (performance.now() - tween.start) / tween.duration);
       const e = tween.easing(k);
@@ -791,7 +869,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     kind: 'globe', quality: q, scene, camera, controls, globe, men, trees, marker, selRing, sampler,
     textures: { imgs, loaded },
     fitDistance, step1Distance, setView, cancelTween, update, pick, setMarker, selectMan, clearSelection,
-    drawOwnership, setFlags, setMovingUnits, screenOf, getState, resize,
+    drawOwnership, setFlags, setMovingUnits, setResourceMarkers, screenOf, getState, resize,
     applyState(state) { setPlayers(state); setPlanes(state); },
     get planes() { return planes; },
     get zone() { return zone; },

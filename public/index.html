@@ -40,6 +40,20 @@
 
     <div class="res-bar" id="resBar" data-testid="res-bar" hidden></div>
 
+    <!-- v2.4.0 자원 찾기: 자원을 고르면 지구본 해당 구역 강조 + 가까운 구역 이동 -->
+    <div class="res-finder" id="resFinder" data-testid="res-finder" hidden>
+      <button class="rf-toggle" id="rfToggle" data-testid="rf-toggle" type="button" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"></circle><path d="M15.2 15.2L21 21"></path></svg>
+        <span id="rfToggleLabel">자원 찾기</span>
+        <b id="rfToggleCount" data-testid="rf-toggle-count" hidden></b>
+      </button>
+      <div class="rf-panel" id="rfPanel" data-testid="rf-panel" hidden>
+        <div class="rf-head"><span>자원 찾기</span><button id="rfClose" type="button" aria-label="닫기" data-testid="rf-close">×</button></div>
+        <div class="rf-chips" id="rfChips" data-testid="rf-chips"></div>
+        <div class="rf-result" id="rfResult" data-testid="rf-result"></div>
+      </div>
+    </div>
+
     <!-- 선택 지점 / 영토 정보 카드 -->
     <aside class="info-card" id="infoCard" data-testid="info-card" hidden>
       <button class="info-close" id="infoClose" aria-label="닫기" data-testid="info-close">×</button>

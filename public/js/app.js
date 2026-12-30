@@ -127,6 +127,9 @@ let selectedGlobeMan = null;
 let placeMode = null;          // v2.2.0 — { mode:'build'|'move', type, buildingId, tcode }
 let selBox = null;             // v2.2.0 — 롱프레스 사각형 다중 선택 { id, x0, y0, x1, y1, active, timer, t0 }
 let ghostAcc = 0;
+let resFilter = null;          // v2.4.0 — 자원 찾기 필터 (null | resource key)
+let resFinderOpen = false;
+const FILTER_RES_ORDER = ['coal', 'gold', 'copper', 'oil', 'rare', 'iron', 'stone', 'wood', 'food'];
 
 // UI state
 const ui = { sheetTab: null, buildTerr: null, milTarget: null, milFrom: null, charUnit: null, resSig: '', sub: { build: '1', craft: 'personal', research: '1', map: 'mine' } };
@@ -281,6 +284,7 @@ function applyGameState(st) {
     if (!ae || !$('#sheet').contains(ae)) renderSheet();
   }
   syncStageUi();
+  if (resFinderOpen || resFilter) renderResFinder();
 }
 function ownerSigOf(kind) {
   if (kind === 'region' && regionWorld) return regionWorld.ownerHex || '';
@@ -302,15 +306,19 @@ function drawGlobeOwnership() {
   if (!globe || !gameState) return;
   const zones = [];
   const flags = [];
+  const matches = [];
   for (const t of gameState.territories) {
     const p = polys.get(t.code);
     if (!p) continue;
-    zones.push({ code: t.code, rings: p.rings, bbox: p.bbox, owner: t.owner });
+    const resources = Array.isArray(t.resources) ? t.resources : [];
+    zones.push({ code: t.code, rings: p.rings, bbox: p.bbox, owner: t.owner, resources });
     if (t.owner) flags.push({ lat: t.lat, lng: t.lng, hex: t.owner.colorHex });
+    if (resFilter && resources.includes(resFilter)) matches.push({ lat: t.lat, lng: t.lng, hot: !!t.mine });
   }
-  // v2.2.0 국경 = 플레이어 영향력 외곽선: 같은 소유자 인접 구역 사이 내부 선은 합치고 바깥 변만 진하게
-  globe.drawOwnership(zones, ownerAtLatLng);
+  // v2.2.0 국경 = 플레이어 영향력 외곽선 + v2.4.0 자원 필터 강조(일치 구역 색 채움·밝은 테두리·핀)
+  globe.drawOwnership(zones, ownerAtLatLng, resFilter ? { res: resFilter, hex: RES_COLOR[resFilter] || '#ffffff' } : null);
   globe.setFlags(flags);
+  globe.setResourceMarkers(matches, resFilter ? (RES_COLOR[resFilter] || '#ffffff') : null);
 }
 
 // ===========================================================================
@@ -582,7 +590,7 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.3 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.4 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
@@ -1217,7 +1225,7 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.3 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.4 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
     '한 손가락(좌클릭) 드론 이동 · 두 손가락(우클릭/Shift) 회전 · 핀치/휠 확대 · 연속 두 번 터치 → 2차',
@@ -1229,6 +1237,106 @@ function syncStageUi() {
   $('#btnRotate').setAttribute('aria-pressed', rot ? 'true' : 'false');
   $('#btnRotate').firstChild.textContent = rot ? '자동 회전 ' : '자동 회전 ';
   syncJoystickUi();
+  renderResFinder();
+}
+
+// ===========================================================================
+// v2.4.0 — 자원 찾기: 자원별 구역 필터 · 지구본 강조 · 가까운 구역으로 이동
+// ===========================================================================
+function filterZones(key) {
+  if (!gameState || !key) return [];
+  return gameState.territories.filter((t) => Array.isArray(t.resources) && t.resources.includes(key));
+}
+function distKm(lat1, lng1, lat2, lng2) {
+  const R = 6371, toR = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toR, dLng = (lng2 - lng1) * toR;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * toR) * Math.cos(lat2 * toR) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+function homeOrCameraRef() {
+  const home = gameState ? gameState.territories.find((t) => t.mine) : null;
+  if (home) return { lat: home.lat, lng: home.lng, label: '내 구역 기준' };
+  if (globe) { const s = globe.getState(); return { lat: s.lat, lng: s.lng, label: '현재 시점 기준' }; }
+  return { lat: 0, lng: 0, label: '현재 시점 기준' };
+}
+function renderResFinder() {
+  const root = $('#resFinder');
+  if (!root) return;
+  root.hidden = !gameState || stage > 1;
+  const toggle = $('#rfToggle'), panel = $('#rfPanel');
+  toggle.setAttribute('aria-expanded', resFinderOpen ? 'true' : 'false');
+  panel.hidden = !resFinderOpen;
+  if (resFilter) {
+    const cnt = filterZones(resFilter).length;
+    $('#rfToggleLabel').textContent = `${RES_SHORT[resFilter] || RES_KO[resFilter] || resFilter} 찾기`;
+    const cEl = $('#rfToggleCount'); cEl.hidden = false; cEl.textContent = `${cnt}곳`;
+    toggle.style.setProperty('--rfc', RES_COLOR[resFilter] || '#8fc0ff');
+    toggle.classList.add('has-filter');
+  } else {
+    $('#rfToggleLabel').textContent = '자원 찾기';
+    const cEl = $('#rfToggleCount'); cEl.hidden = true; cEl.textContent = '';
+    toggle.classList.remove('has-filter');
+  }
+  if (!resFinderOpen) return;
+  const countMap = {};
+  if (gameState) for (const t of gameState.territories) for (const r of (t.resources || [])) countMap[r] = (countMap[r] || 0) + 1;
+  $('#rfChips').innerHTML = FILTER_RES_ORDER.map((k) => {
+    const on = resFilter === k;
+    return `<button type="button" class="rf-chip${on ? ' active' : ''}" data-rf-res="${k}" data-testid="rf-${k}" aria-pressed="${on ? 'true' : 'false'}" style="--rfc:${RES_COLOR[k] || '#8fc0ff'}">${resIcon(k)}<span>${RES_SHORT[k] || RES_KO[k] || k}</span><b>${countMap[k] || 0}</b></button>`;
+  }).join('') + `<button type="button" class="rf-chip rf-clear${resFilter ? '' : ' disabled'}" data-rf-clear="1" data-testid="rf-clear">해제</button>`;
+  const out = $('#rfResult');
+  if (!resFilter) {
+    out.innerHTML = `<p class="rf-empty">자원을 고르면 지구본에서 그 자원이 있는 구역이 강조됩니다.</p>`;
+    return;
+  }
+  const list = filterZones(resFilter);
+  const ref = homeOrCameraRef();
+  const nearest = list.map((t) => ({ t, d: distKm(ref.lat, ref.lng, t.lat, t.lng) })).sort((a, b) => a.d - b.d).slice(0, 4);
+  out.innerHTML = `<div class="rf-count" data-testid="rf-count"><i style="background:${RES_COLOR[resFilter] || '#fff'}"></i><b>${RES_SHORT[resFilter] || resFilter} 구역 ${list.length}개</b><span>${ref.label}</span></div>`
+    + nearest.map(({ t, d }) => `<div class="rf-row" data-rf-goto="${t.code}" data-testid="rf-goto-${t.code}"><div class="rf-info"><b>${t.name}</b><span>${t.code} · ${t.biomeKo} · ${Math.round(d).toLocaleString('ko-KR')} km</span></div><button type="button" class="rf-go" data-rf-goto="${t.code}">이동</button></div>`).join('');
+}
+function setResourceFilter(key) {
+  resFilter = key && RES_COLOR[key] ? key : null;
+  window.__resFilter = resFilter;
+  drawGlobeOwnership();
+  renderResFinder();
+  if (ui.sheetTab === 'map' && !$('#sheet').hidden) {
+    const ae = document.activeElement;
+    if (!ae || !$('#sheet').contains(ae)) renderSheet();
+  }
+}
+async function focusResourceZone(code) {
+  if (!gameState || busy) return;
+  const t = gameState.territories.find((x) => x.code === code);
+  if (!t) return;
+  resFinderOpen = false;
+  renderResFinder();
+  if (!(activeKind === 'globe' && stage <= 1)) {
+    await goToStage(0, { via: 'button' });
+    await sleep(80);
+  }
+  if (!globe) return;
+  globe.setAutoRotate(false);
+  const curD = globe.getState().distance || globe.fitDistance();
+  const d = Math.min(globe.fitDistance(), Math.max(1.85, curD));
+  await globeTween(t.lat, t.lng, d, 750, easeInOutCubic);
+  selectPoint(t.lat, t.lng, 'globe');
+  syncStageUi();
+}
+function setupResFinder() {
+  const toggle = $('#rfToggle');
+  if (!toggle) return;
+  toggle.addEventListener('click', () => { resFinderOpen = !resFinderOpen; renderResFinder(); });
+  $('#rfClose').addEventListener('click', () => { resFinderOpen = false; renderResFinder(); });
+  $('#rfChips').addEventListener('click', (e) => {
+    if (e.target.closest('[data-rf-clear]')) { setResourceFilter(null); return; }
+    const b = e.target.closest('[data-rf-res]');
+    if (b) setResourceFilter(resFilter === b.dataset.rfRes ? null : b.dataset.rfRes);
+  });
+  $('#rfResult').addEventListener('click', (e) => {
+    const g = e.target.closest('[data-rf-goto]');
+    if (g) focusResourceZone(g.dataset.rfGoto);
+  });
 }
 function isAutoRotate() {
   if (activeKind === 'globe') return globe && globe.autoRotate;
@@ -1656,6 +1764,9 @@ function renderMapTab() {
   const me = st.me;
   const cur = ui.sub.map || 'mine';
   let html = subTabs('map', [['mine', `내 구역 ${own.length}`], ['players', `플레이어 ${st.players.length}`]]);
+  const rfCounts = {};
+  for (const t of st.territories) for (const r of (t.resources || [])) rfCounts[r] = (rfCounts[r] || 0) + 1;
+  html += `<div class="grp-title">자원 찾기 · 지구본 강조</div><div class="rf-sheet-chips" data-testid="rf-sheet-chips">` + FILTER_RES_ORDER.map((k) => `<button type="button" class="rf-chip${resFilter === k ? ' active' : ''}" data-rf-sheet="${k}" data-testid="rf-sheet-${k}" style="--rfc:${RES_COLOR[k] || '#8fc0ff'}">${resIcon(k)}<span>${RES_SHORT[k] || k}</span><b>${rfCounts[k] || 0}</b></button>`).join('') + `</div>`;
   if (cur === 'mine') {
     html += `<div class="grp-title">내 구역 ${own.length}개</div>`;
     if (!own.length) html += `<div class="empty">아직 구역이 없습니다.</div>`;
@@ -1876,6 +1987,8 @@ $('#sheetBody').addEventListener('change', async (e) => {
 $('#sheetBody').addEventListener('click', async (e) => {
   const sb = e.target.closest('[data-sub]');
   if (sb) { ui.sub[sb.dataset.sub] = sb.dataset.subVal; renderSheet(); return; }
+  const rfs = e.target.closest('[data-rf-sheet]');
+  if (rfs) { const k = rfs.dataset.rfSheet; closeSheet(); resFinderOpen = true; setResourceFilter(resFilter === k ? null : k); return; }
   const b = e.target.closest('[data-act]');
   if (!b || b.tagName === 'SELECT') return;
   const act = b.dataset.act;
@@ -2057,6 +2170,7 @@ async function boot() {
     if (!joined) $('#joinOverlay').hidden = false;
 
     setupJoinUi();
+    setupResFinder();
     syncStageUi();
     requestAnimationFrame(frame);
     window.__clay = makeTestApi();
@@ -2182,7 +2296,7 @@ function computeMovingUnits() {
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.3.0',
+    version: '2.4.0',
     // v2.3.0 — E2E/자동화용 경량 상태(전체 상태 직렬화 없이 리센터링·오버레이만 확인)
     brief: () => ({
       stage, busy, world: activeKind, ctxLost: window.__ctxLost || 0, ctxRecovered: window.__ctxRecovered || 0,
@@ -2214,6 +2328,10 @@ function makeTestApi() {
     clearInput: () => { const w = controlWorld(); if (w && w.clearInput) w.clearInput(); },
     clearSelection,
     refresh: refreshState,
+    setResourceFilter: (k) => setResourceFilter(k),
+    openResourceFinder: (v = true) => { resFinderOpen = !!v; renderResFinder(); },
+    focusResourceZone: (code) => focusResourceZone(code),
+    get resourceFilter() { return resFilter; },
     claim: claimTerritory,
     openSheet, closeSheet,
     territoryAt: (lat, lng) => { const t = territoryFor(lat, lng); return t ? { code: t.code, units: t.units.length, mineUnits: t.units.filter((u) => u.mine).length, blds: t.buildings.length, lat: t.lat, lng: t.lng } : null; },
@@ -2230,7 +2348,7 @@ function makeTestApi() {
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.3.0', stage, world: activeKind, busy, joined, quality,
+        version: '2.4.0', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {
@@ -2244,6 +2362,7 @@ function makeTestApi() {
         renderer: renderer ? { pixelRatio: renderer.getPixelRatio(), w: renderer.domElement.width, h: renderer.domElement.height, cssW: renderer.domElement.clientWidth, cssH: renderer.domElement.clientHeight } : null,
         card: { visible: !$('#infoCard').hidden, title: $('#infoTitle').textContent, kicker: $('#infoKicker').textContent, terr: $('#terrName') ? ($('#terrName').textContent || '') : '', biome: $('#infoBiome').textContent },
         sheet: { open: !$('#sheet').hidden, tab: ui.sheetTab },
+        resourceFilter: resFilter, resFinderOpen,
         placement: placeMode ? { ...placeMode } : null,
         movingUnits: (() => { try { return computeMovingUnits().length; } catch (_) { return 0; } })(),
         selectedUnits: (() => { const w = activeSelectWorld(); return w && w.getSelectedUnits ? w.getSelectedUnits() : []; })(),

@@ -13,7 +13,7 @@ import { createGame } from './lib/game.js';
 import { META } from './lib/gamedata.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = '2.3.0';
+export const VERSION = '2.4.0';
 export const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
