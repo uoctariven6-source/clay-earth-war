@@ -2,9 +2,9 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#02030a" />
-  <title>EARTH DOMINION — 전쟁 게임 세계 지도</title>
+  <title>EARTH DOMINION — 지구 기반 3D 클레이 전쟁 전략</title>
   <link rel="stylesheet" href="/css/style.css" />
   <script type="importmap">
     { "imports": { "three": "/js/vendor/three.module.min.js" } }
@@ -14,22 +14,33 @@
   <div id="app">
     <canvas id="globe" aria-label="클레이 3D 지구본"></canvas>
 
+    <!-- 상단: 플레이어 정보 · 자원 현황 · 게임 시간 -->
     <header class="hud-top">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.4">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.4">
             <circle cx="12" cy="12" r="9.2"></circle>
             <path d="M2.9 12h18.2M12 2.8c3.2 3.1 3.2 15.3 0 18.4M12 2.8c-3.2 3.1-3.2 15.3 0 18.4"></path>
           </svg>
         </span>
         <div class="brand-text">
           <h1>EARTH DOMINION</h1>
-          <p>전쟁 게임 · 클레이 세계 지도 1차</p>
+          <p>클레이 3D 지구 전쟁 전략</p>
         </div>
       </div>
-      <div class="hud-status" id="status" data-testid="status">초기화 중…</div>
+      <div class="top-right">
+        <div class="player-chip" id="playerChip" data-testid="player-chip" hidden>
+          <i class="dot" id="chipDot"></i>
+          <span class="chip-name" id="chipName" data-testid="chip-name">—</span>
+          <span class="badge" id="chipBadge" data-testid="chip-badge" hidden>보호 중</span>
+        </div>
+        <div class="hud-status" id="status" data-testid="status">초기화 중…</div>
+      </div>
     </header>
 
+    <div class="res-bar" id="resBar" data-testid="res-bar" hidden></div>
+
+    <!-- 선택 지점 / 영토 정보 카드 -->
     <aside class="info-card" id="infoCard" data-testid="info-card" hidden>
       <button class="info-close" id="infoClose" aria-label="닫기" data-testid="info-close">×</button>
       <p class="info-kicker" id="infoKicker">선택한 지점</p>
@@ -39,20 +50,46 @@
         <div><dt>대륙</dt><dd id="infoContinent" data-testid="info-continent">—</dd></div>
         <div><dt>지역</dt><dd id="infoSubregion">—</dd></div>
         <div><dt>국가</dt><dd id="infoCountry">—</dd></div>
+        <div><dt>바이옴</dt><dd id="infoBiome" data-testid="info-biome">—</dd></div>
       </dl>
+      <div class="terr-box" id="terrBox" data-testid="terr-box" hidden></div>
       <div class="info-actions" id="infoActions" hidden>
-        <button id="btnApproach" data-testid="btn-approach" type="button">3차 근접 확대</button>
+        <button id="btnApproach" data-testid="btn-approach" type="button">이 지점 확대</button>
+        <button id="btnClaim" class="ghost" data-testid="btn-claim" type="button" hidden>점령 파견</button>
+        <button id="btnAttack" class="ghost" data-testid="btn-attack" type="button" hidden>공격 준비</button>
       </div>
-      <p class="info-foot" id="infoFoot">이 지점은 전쟁 게임의 영토 후보로 기록됩니다.</p>
+      <p class="info-foot" id="infoFoot">연속 두 번 터치(더블 탭)하면 그 지역으로 쑥 들어가 확대됩니다.</p>
     </aside>
 
+    <!-- 가상 조이스틱 (캐릭터 선택 시) -->
+    <div class="joystick" id="joystick" data-testid="joystick" hidden>
+      <div class="joy-ring"></div>
+      <div class="knob" id="joyKnob"></div>
+    </div>
+    <div class="stamina" id="staminaWrap" data-testid="stamina" hidden>
+      <span id="staminaLabel">수영 체력</span>
+      <div class="bar"><i id="staminaBar"></i></div>
+    </div>
+
+    <!-- 하단 메뉴 시트 -->
+    <section class="sheet" id="sheet" data-testid="sheet" hidden>
+      <div class="sheet-head">
+        <div class="sheet-tabs" id="sheetTabs" role="tablist" aria-label="게임 메뉴"></div>
+        <button class="sheet-close" id="sheetClose" aria-label="닫기" data-testid="sheet-close">×</button>
+      </div>
+      <div class="sheet-body" id="sheetBody" data-testid="sheet-body"></div>
+    </section>
+
     <footer class="hud-bottom">
-      <p class="hint" id="hint">드래그 회전 · 휠/핀치 확대 · 탭으로 선택</p>
-      <div class="steps" id="steps" role="group" aria-label="줌 단계">
-        <button type="button" data-step="0" data-testid="step-0" class="active" aria-pressed="true">전체</button>
-        <button type="button" data-step="1" data-testid="step-1" aria-pressed="false">1차</button>
-        <button type="button" data-step="2" data-testid="step-2" aria-pressed="false">2차</button>
-        <button type="button" data-step="3" data-testid="step-3" aria-pressed="false">3차</button>
+      <p class="hint" id="hint">드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 확대</p>
+      <div class="zoom-row">
+        <div class="steps" id="steps" role="group" aria-label="줌 단계">
+          <button type="button" data-step="0" data-testid="step-0" class="active" aria-pressed="true">전체</button>
+          <button type="button" data-step="1" data-testid="step-1" aria-pressed="false">1차</button>
+          <button type="button" data-step="2" data-testid="step-2" aria-pressed="false">2차</button>
+          <button type="button" data-step="3" data-testid="step-3" aria-pressed="false">3차</button>
+        </div>
+        <button type="button" id="btnZoomOut" class="zoomout" data-testid="btn-zoomout" aria-label="축소하기">축소하기</button>
       </div>
       <div class="controls">
         <button id="btnReset" data-testid="btn-reset" type="button">시점 초기화</button>
@@ -60,7 +97,37 @@
           자동 회전 <span class="indicator" aria-hidden="true"></span>
         </button>
       </div>
+      <nav class="menu-tabs" id="menuTabs" data-testid="menu-tabs" aria-label="게임 메뉴">
+        <button type="button" data-tab="char" data-testid="tab-char">캐릭터</button>
+        <button type="button" data-tab="build" data-testid="tab-build">건물</button>
+        <button type="button" data-tab="craft" data-testid="tab-craft">생산</button>
+        <button type="button" data-tab="research" data-testid="tab-research">연구</button>
+        <button type="button" data-tab="military" data-testid="tab-military">군사</button>
+        <button type="button" data-tab="map" data-testid="tab-map">지도</button>
+      </nav>
     </footer>
+
+    <!-- 단계 전환 "쑥 들어가는" 아이리스 오버레이 -->
+    <div class="dive" id="dive" aria-hidden="true">
+      <div class="dive-inner">
+        <p class="dive-title" id="diveTitle"></p>
+        <p class="dive-sub" id="diveSub"></p>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" data-testid="toast" hidden></div>
+
+    <!-- 입장 화면 -->
+    <div class="join" id="joinOverlay" data-testid="join-overlay">
+      <div class="join-box">
+        <p class="join-kicker">EARTH DOMINION</p>
+        <h2>지구를 점령하라</h2>
+        <p class="join-desc">닉네임을 입력하고 첫 클레이 졸라맨으로 시작하세요.<br />빈 육지 영토가 배정되고, 초보자 보호가 적용됩니다.</p>
+        <input id="joinName" maxlength="16" placeholder="닉네임 (최대 16자)" data-testid="join-name" autocomplete="off" />
+        <button id="joinBtn" data-testid="join-btn" type="button">입장하기</button>
+        <p class="join-err" id="joinErr" data-testid="join-err"></p>
+      </div>
+    </div>
 
     <div class="loader" id="loader" data-testid="loader">
       <div class="loader-box">

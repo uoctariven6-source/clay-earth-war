@@ -1,14 +1,19 @@
-// Clay Earth War — 서버 (Express + Neon Postgres)
+// EARTH DOMINION — 서버 (Express + Neon Postgres + WebSocket) v2.0.0
 // 1차: 클레이 3D 지구본 + 역지오코딩 + 전쟁 게임 기초(게임·영토·플레이어·액션)
+// 2차: 단계별 재구성 씬 + 정식 게임 루프(입장·자원·건물·제작·연구·군대·전투·영토·멀티플레이)
 import path from 'node:path';
+import http from 'node:http';
 import crypto from 'node:crypto';
 import express from 'express';
+import { WebSocketServer } from 'ws';
 import { fileURLToPath } from 'node:url';
 import { reverseGeocode, CONTINENT_KO, WORLD_TERRITORIES } from './lib/geo.js';
 import { makePool, initDb } from './lib/db.js';
+import { createGame } from './lib/game.js';
+import { META } from './lib/gamedata.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = '1.0.0';
+export const VERSION = '2.0.0';
 export const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
@@ -16,31 +21,56 @@ app.use(express.json({ limit: '64kb' }));
 let pool = null;
 let dbReady = false;
 let dbError = null;
+let game = null;
 
-export async function connectDb() {
-  try {
-    pool = await makePool();
-    if (!pool) { dbError = 'DATABASE_URL not set'; return false; }
-    await initDb(pool);
-    dbReady = true; dbError = null;
-    return true;
-  } catch (e) {
-    dbError = String(e && e.message || e).slice(0, 300);
-    dbReady = false;
-    console.error('[db] init failed:', dbError);
-    return false;
-  }
+let connectPromise = null;
+export function connectDb() {
+  if (dbReady && pool) return Promise.resolve(true);
+  if (connectPromise) return connectPromise;
+  connectPromise = (async () => {
+    try {
+      pool = await makePool();
+      if (!pool) { dbError = 'DATABASE_URL not set'; return false; }
+      await initDb(pool);
+      game = createGame(pool);
+      await game.seedWorld();
+      dbReady = true; dbError = null;
+      return true;
+    } catch (e) {
+      dbError = String(e && e.message || e).slice(0, 300);
+      dbReady = false;
+      console.error('[db] init failed:', dbError);
+      return false;
+    } finally { connectPromise = null; }
+  })();
+  return connectPromise;
 }
 
-export function setPoolForTest(p) { pool = p; dbReady = !!p; }
+export function setPoolForTest(p) { pool = p; dbReady = !!p; game = createGame(p); }
 
 async function ensureDb() {
   if (dbReady && pool) return true;
   return connectDb();
 }
 
+function tokenOf(req) {
+  return (req.body && req.body.token) || req.headers['x-ed-token'] || req.query.token || '';
+}
+
+function edRoute(method, routePath, fn, { broadcast = true } = {}) {
+  app[method](routePath, async (req, res, next) => {
+    try {
+      if (!(await ensureDb())) return res.status(503).json({ ok: false, error: 'DB 연결 안 됨' });
+      const out = await fn(req);
+      if (out && out.ok === false) return res.status(400).json(out);
+      res.json(out);
+      if (broadcast) scheduleBroadcast();
+    } catch (e) { next(e); }
+  });
+}
+
 // ---------------------------------------------------------------------------
-// API
+// API (기존 1차 전쟁 게임 기초 — 그대로 유지)
 // ---------------------------------------------------------------------------
 app.get('/api/health', async (req, res) => {
   let connected = false;
@@ -108,16 +138,16 @@ app.post('/api/war/games', async (req, res, next) => {
          VALUES ($1, $2, 'lobby', $3, '{"map":"clay-earth","mode":"conquest"}'::jsonb) RETURNING *`,
         [code, name, maxPlayers]
       );
-      const game = g.rows[0];
+      const gameRow = g.rows[0];
       for (const t of WORLD_TERRITORIES) {
         await client.query(
           `INSERT INTO war_territories (game_id, code, name, continent, lat, lng, terrain, income, defense)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [game.id, t.code, t.name, t.continent, t.lat, t.lng, t.terrain, t.income, t.defense]
+          [gameRow.id, t.code, t.name, t.continent, t.lat, t.lng, t.terrain, t.income, t.defense]
         );
       }
       await client.query('COMMIT');
-      res.status(201).json({ ok: true, game });
+      res.status(201).json({ ok: true, game: gameRow });
     } catch (e) {
       await client.query('ROLLBACK');
       throw e;
@@ -130,11 +160,11 @@ app.post('/api/war/games', async (req, res, next) => {
 async function loadGame(code) {
   const g = await pool.query('SELECT * FROM war_games WHERE code = $1', [code]);
   if (!g.rows.length) return null;
-  const game = g.rows[0];
-  const t = await pool.query('SELECT * FROM war_territories WHERE game_id = $1 ORDER BY id ASC', [game.id]);
-  const p = await pool.query('SELECT player_code, nickname, faction, color, treasury, created_at FROM war_players WHERE game_id = $1 ORDER BY id ASC', [game.id]);
-  const a = await pool.query('SELECT id, player_code, territory_code, action, payload, created_at FROM war_actions WHERE game_id = $1 ORDER BY id DESC LIMIT 20', [game.id]);
-  return { game, territories: t.rows, players: p.rows, actions: a.rows };
+  const gameRow = g.rows[0];
+  const t = await pool.query('SELECT * FROM war_territories WHERE game_id = $1 ORDER BY id ASC', [gameRow.id]);
+  const p = await pool.query('SELECT player_code, nickname, faction, color, treasury, created_at FROM war_players WHERE game_id = $1 ORDER BY id ASC', [gameRow.id]);
+  const a = await pool.query('SELECT id, player_code, territory_code, action, payload, created_at FROM war_actions WHERE game_id = $1 ORDER BY id DESC LIMIT 20', [gameRow.id]);
+  return { game: gameRow, territories: t.rows, players: p.rows, actions: a.rows };
 }
 
 app.get('/api/war/games/:code', async (req, res, next) => {
@@ -194,7 +224,36 @@ app.post('/api/war/games/:code/territories/:tcode/claim', async (req, res, next)
   } catch (e) { next(e); }
 });
 
+// ---------------------------------------------------------------------------
+// API — EARTH DOMINION 정식 월드 (v2.0.0)
+// ---------------------------------------------------------------------------
+app.get('/api/ed/meta', (req, res) => res.json({ ok: true, version: VERSION, ...META }));
+
+edRoute('post', '/api/ed/join', (req) => game.join(req.body && req.body.nickname, req.body && req.body.token));
+edRoute('get', '/api/ed/state', (req) => game.getState(tokenOf(req)), { broadcast: false });
+edRoute('post', '/api/ed/build', (req) => game.build(tokenOf(req), req.body || {}));
+edRoute('post', '/api/ed/craft', (req) => game.craft(tokenOf(req), req.body || {}));
+edRoute('post', '/api/ed/research', (req) => game.research(tokenOf(req), req.body || {}));
+edRoute('post', '/api/ed/role', (req) => game.setRole(tokenOf(req), req.body || {}));
+edRoute('post', '/api/ed/equip', (req) => game.equip(tokenOf(req), req.body || {}));
+edRoute('post', '/api/ed/move', (req) => game.move(tokenOf(req), req.body || {}));
+edRoute('post', '/api/ed/position', (req) => game.setPosition(tokenOf(req), req.body || {}));
+app.post('/api/ed/route', async (req, res, next) => {
+  try {
+    if (!(await ensureDb())) return res.status(503).json({ ok: false, error: 'DB 연결 안 됨' });
+    const pr = await game.playerByToken(tokenOf(req));
+    if (!pr) return res.status(400).json({ ok: false, error: '인증 실패' });
+    const { from, to } = req.body || {};
+    const unitIds = (req.body && req.body.unitIds) || [];
+    const units = unitIds.length ? (await pool.query('SELECT * FROM ed_units WHERE id = ANY($1::int[])', [unitIds])).rows : (await pool.query(`SELECT * FROM ed_units WHERE pid=$1 AND tcode=$2`, [pr.pid, from])).rows;
+    const route = await game.routeInfo(pr.pid, from, to, units, pr);
+    res.json({ ok: true, ...route });
+  } catch (e) { next(e); }
+});
+
+// ---------------------------------------------------------------------------
 // 정적 파일
+// ---------------------------------------------------------------------------
 app.use(express.static(path.join(__dirname, 'public'), {
   etag: true,
   maxAge: '1h',
@@ -211,9 +270,81 @@ app.use((err, req, res, next) => {
   res.status(500).json({ ok: false, error: '서버 오류' });
 });
 
+// ---------------------------------------------------------------------------
+// HTTP + WebSocket 서버 (실시간 멀티플레이 동기화)
+// ---------------------------------------------------------------------------
+export const server = http.createServer(app);
+const sockets = new Map(); // ws -> { pid, token }
+let broadcastTimer = null;
+let broadcasting = false;
+let lastBroadcast = 0;
+
+export function scheduleBroadcast(delay = 120) {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(() => { broadcastTimer = null; doBroadcast(); }, delay);
+}
+
+async function doBroadcast() {
+  if (broadcasting || !dbReady || !game) return;
+  broadcasting = true;
+  try {
+    for (const [ws, info] of sockets) {
+      if (!info.token || ws.readyState !== 1) continue;
+      const st = await game.getState(info.token);
+      if (st && st.ok) ws.send(JSON.stringify({ type: 'state', state: st }));
+    }
+    lastBroadcast = Date.now();
+  } catch (e) { /* ignore */ }
+  broadcasting = false;
+}
+
+const wss = new WebSocketServer({ server, path: '/ws' });
+wss.on('connection', (ws) => {
+  sockets.set(ws, { pid: null, token: null });
+  ws.on('message', async (raw) => {
+    try {
+      const msg = JSON.parse(String(raw).slice(0, 4096));
+      if (msg.type === 'auth' && msg.token && game && dbReady) {
+        const pr = await game.playerByToken(msg.token);
+        if (pr) {
+          sockets.set(ws, { pid: pr.pid, token: msg.token });
+          game._online.add(pr.pid);
+          const st = await game.getState(msg.token);
+          if (st && st.ok) ws.send(JSON.stringify({ type: 'state', state: st }));
+          ws.send(JSON.stringify({ type: 'presence', online: [...game._online] }));
+          scheduleBroadcast(80);
+        } else {
+          ws.send(JSON.stringify({ type: 'auth_fail' }));
+        }
+      } else if (msg.type === 'ping') {
+        ws.send(JSON.stringify({ type: 'pong', t: Date.now() }));
+      }
+    } catch (_) { /* ignore */ }
+  });
+  ws.on('close', () => {
+    const info = sockets.get(ws);
+    sockets.delete(ws);
+    if (info && info.pid && game) {
+      const still = [...sockets.values()].some((x) => x.pid === info.pid);
+      if (!still) game._online.delete(info.pid);
+      scheduleBroadcast(80);
+    }
+  });
+});
+
+export function onlinePids() { return game ? [...game._online] : []; }
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => console.log(`[clay-earth-war] v${VERSION} listening on :${PORT}`));
-  connectDb();
+  server.listen(PORT, '0.0.0.0', () => console.log(`[clay-earth-war] v${VERSION} listening on :${PORT}`));
+  connectDb().then(() => {
+    if (dbReady) console.log('[clay-earth-war] DB ready · world seeded');
+  });
+  // 서버 틱: 오프라인 플레이어도 시간에 따라 자원·건설·연구·이동이 진행된다
+  setInterval(async () => {
+    if (!dbReady || !game) return;
+    await game.tickAll();
+    if (sockets.size) await doBroadcast();
+  }, 4000);
 }

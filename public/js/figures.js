@@ -197,8 +197,8 @@ export function createStickman({ colorHex, clayNormal, unitHeight }) {
   return { root, body, head, torso, armL, armR, legL, legR, mat, colorHex };
 }
 
-// 졸라맨 포즈 애니메이션 (walk: 0..1, phase: 걷기 위상, t: 초)
-export function poseStickman(m, { walk = 0, phase = 0, t = 0, seed = 0 }) {
+// 졸라맨 포즈 애니메이션 (walk: 0..1, phase: 걷기 위상, t: 초, swim: 0..1 수영)
+export function poseStickman(m, { walk = 0, phase = 0, t = 0, seed = 0, swim = 0 }) {
   const s = Math.sin(phase), c = Math.sin(phase + Math.PI);
   const breathe = Math.sin(t * 2.0 + seed * 6.2831);
   const idleSway = Math.sin(t * 1.25 + seed * 4.7);
@@ -214,6 +214,19 @@ export function poseStickman(m, { walk = 0, phase = 0, t = 0, seed = 0 }) {
   m.head.rotation.x = -walk * 0.05;
   const bs = 1 + (1 - walk) * breathe * 0.022;
   m.torso.scale.set(0.118, 0.172 * bs, 0.125);
+  if (swim > 0.01) {
+    // 수영: 팔은 물을 휘젓고 다리는 차며 몸을 수평으로
+    const lerp = (a, b, k) => a + (b - a) * k;
+    const s1 = Math.sin(phase * 1.5), s2 = Math.cos(phase * 1.5);
+    m.armL.rotation.x = lerp(m.armL.rotation.x, s1 * 1.55 - 0.35, swim);
+    m.armR.rotation.x = lerp(m.armR.rotation.x, s2 * 1.55 - 0.35, swim);
+    m.armL.rotation.z = lerp(m.armL.rotation.z, -0.86, swim);
+    m.armR.rotation.z = lerp(m.armR.rotation.z, 0.86, swim);
+    m.legL.rotation.x = lerp(m.legL.rotation.x, Math.sin(phase * 2.1) * 0.52, swim);
+    m.legR.rotation.x = lerp(m.legR.rotation.x, -Math.sin(phase * 2.1) * 0.52, swim);
+    m.body.rotation.x = lerp(m.body.rotation.x, 0.12, swim);
+    m.body.position.y = lerp(m.body.position.y, 0.02, swim);
+  }
 }
 
 // ---------------- 클레이 나무 (인스턴싱용 지오메트리, 단위 키 1.0) ----------------
