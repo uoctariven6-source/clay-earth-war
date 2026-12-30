@@ -593,7 +593,8 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
   // --- 소유권/국경 오버레이 그리기 (v2.2.0) ---
   // 빈 구역은 아주 은은한 구역 격자로만, 점령 구역은 플레이어 색으로 채우고
   // "같은 플레이어가 소유한 인접 구역 사이 내부 선은 합쳐" 영향력 외곽선만 선명한 국경선으로 그린다.
-  function drawOwnership(zones, ownerAt, resFilter = null) {
+  // v2.5.0 — pick: 지도에서 구역 탭 이동(movePickMode) 목적지 구역을 금색으로 채우고 밝은 테두리로 강조
+  function drawOwnership(zones, ownerAt, resFilter = null, pick = null) {
     owCtx.clearRect(0, 0, OW, OH);
     const filterRes = resFilter && resFilter.res ? resFilter.res : null;
     const rawHex = resFilter && resFilter.hex ? resFilter.hex : '#ffffff';
@@ -694,6 +695,33 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
         for (const z of hit) for (const ring of z.rings) { trace(ring); owCtx.stroke(); }
       }
       owCtx.globalAlpha = 1;
+    }
+    // 5) v2.5.0 목적지 구역 강조(이동 지도 고르기)
+    if (pick && pick.code) {
+      const pz = zones.find((z) => z.code === pick.code);
+      if (pz) {
+        const phex = pick.hex || '#ffd479';
+        owCtx.fillStyle = phex;
+        owCtx.globalAlpha = 0.32;
+        owCtx.beginPath();
+        for (const ring of pz.rings) {
+          for (let i = 0; i + 1 < ring.length; i += 2) {
+            const [x, y] = P(ring[i], ring[i + 1]);
+            if (i === 0) owCtx.moveTo(x, y); else owCtx.lineTo(x, y);
+          }
+          owCtx.closePath();
+        }
+        owCtx.fill('evenodd');
+        owCtx.globalAlpha = 1;
+        owCtx.lineJoin = 'round';
+        for (const pass of [{ w: Math.max(6, OW / 430), c: 'rgba(5,9,17,0.9)', a: 0.9 }, { w: Math.max(3, OW / 800), c: phex, a: 1 }]) {
+          owCtx.lineWidth = pass.w;
+          owCtx.strokeStyle = pass.c;
+          owCtx.globalAlpha = pass.a;
+          for (const ring of pz.rings) { trace(ring); owCtx.stroke(); }
+        }
+        owCtx.globalAlpha = 1;
+      }
     }
     ownerTex.needsUpdate = true;
   }

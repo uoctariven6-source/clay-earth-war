@@ -1,7 +1,7 @@
 {
   "name": "clay-earth-war",
-  "version": "2.4.1",
-  "description": "EARTH DOMINION v2.4.1 — 전 지구 연속 이동(동적 리센터링)·다구역 오버레이 클레이 3D 월드 + 닉네임·비밀번호 계정 저장/로그인 + Express/Neon/WebSocket 서버",
+  "version": "2.5.0",
+  "description": "EARTH DOMINION v2.5.0 — 지도에서 구역 탭 이동(경로 미리보기·출발 확인)·[군사] 탭 검색/빠른 칩/전체 선택·인간 탭 이동 버튼 + 클레이 3D 월드 + Express/Neon/WebSocket 서버",
   "type": "module",
   "main": "server.js",
   "scripts": {

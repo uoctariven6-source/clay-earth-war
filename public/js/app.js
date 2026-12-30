@@ -1,4 +1,4 @@
-// EARTH DOMINION v2.1.0 — 클라이언트 오케스트레이터
+// EARTH DOMINION v2.5.0 — 클라이언트 오케스트레이터
 // 4단계 독립 고화질 씬(지구본 → 1차 → 2차 지역 월드 → 3차 미니어처 월드) + 더블 탭 쑥 들어가기 + 축소하기
 // + 초기화된 월드(실제 플레이어만) + 왕복 채집(이동→채집→운반→납품) + 느린 건설/제작 대기열
 import * as THREE from 'three';
@@ -11,6 +11,7 @@ import { easeInOutCubic, easeInCubic, easeOutCubic, easeInOutQuad } from './worl
 import { RES_KO, RES_COLOR, ACTIVITY_KO } from './labels.js';
 
 const $ = (s) => document.querySelector(s);
+const escAttr = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const canvas = $('#globe');
 let contextLostCount = 0;
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); contextLostCount++; window.__ctxLost = contextLostCount; showToastSafe('그래픽 메모리가 부족해 장면을 다시 불러옵니다…', 2500); }, false);
@@ -129,10 +130,11 @@ let selBox = null;             // v2.2.0 — 롱프레스 사각형 다중 선�
 let ghostAcc = 0;
 let resFilter = null;          // v2.4.0 — 자원 찾기 필터 (null | resource key)
 let resFinderOpen = false;
+let movePickMode = null;       // v2.5.0 — 지도에서 구역 탭 이동 모드 { unitIds, from, dest, route, error, loading, kind, seq, sending }
 const FILTER_RES_ORDER = ['coal', 'gold', 'copper', 'oil', 'rare', 'iron', 'stone', 'wood', 'food'];
 
 // UI state
-const ui = { sheetTab: null, buildTerr: null, milTarget: null, milFrom: null, milSelected: new Set(), milSelFrom: null, charUnit: null, resSig: '', sub: { build: '1', craft: 'personal', research: '1', map: 'mine' } };
+const ui = { sheetTab: null, buildTerr: null, milTarget: null, milFrom: null, milSelected: new Set(), milSelFrom: null, milSearch: '', charUnit: null, resSig: '', sub: { build: '1', craft: 'personal', research: '1', map: 'mine' } };
 let toastTimer = null;
 let lastStateFetch = 0;
 let stateRecvPerf = performance.now();
@@ -318,7 +320,7 @@ function drawGlobeOwnership() {
     if (resFilter && resources.includes(resFilter)) matches.push({ lat: t.lat, lng: t.lng, hot: !!t.mine });
   }
   // v2.2.0 국경 = 플레이어 영향력 외곽선 + v2.4.0 자원 필터 강조(일치 구역 색 채움·밝은 테두리·핀)
-  globe.drawOwnership(zones, ownerAtLatLng, resFilter ? { res: resFilter, hex: RES_COLOR[resFilter] || '#ffffff' } : null);
+  globe.drawOwnership(zones, ownerAtLatLng, resFilter ? { res: resFilter, hex: RES_COLOR[resFilter] || '#ffffff' } : null, movePickMode && movePickMode.dest ? { code: movePickMode.dest, hex: '#ffd479' } : null);
   globe.setFlags(flags);
   globe.setResourceMarkers(matches, resFilter ? (RES_COLOR[resFilter] || '#ffffff') : null);
 }
@@ -592,11 +594,13 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.4.1 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.5.0 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
   target = clamp(target | 0, 0, 3);
+  // v2.5.0 — 이동 구역 고르기 중에는 전체(0)·1차·2차 지도만 오간다 (3차 단일 구역 초근접은 막음)
+  if (movePickMode && target >= 3) { showToast('이동할 구역은 전체 지구·1차·2차 지도에서 탭해 주세요.', '', 2000); return false; }
   if (target === stage && !opts.force && !opts.reanchor && !(target === 0 && opts.home)) return true;
   if (opts.via === 'double-tap' && target <= stage) return false;
   if (target > 0 && !token) { showToast('먼저 닉네임으로 입장하세요.', 'err'); $('#joinOverlay').hidden = false; return false; }
@@ -751,6 +755,8 @@ let singleTimer = null;
 function clearPendingTap() { if (singleTimer) { clearTimeout(singleTimer); singleTimer = null; } }
 function handleTap(x, y) {
   if (busy) return;
+  // v2.5.0 — 이동 구역 고르기 중에는 더블 탭(확대) 대기 없이 즉시 구역을 고른다
+  if (movePickMode) { clearPendingTap(); lastTap = null; handleSingleTap(x, y); return; }
   const now = performance.now();
   // 느린 프레임(모바일)에서도 두 번째 탭을 놓치지 않도록 0.9초 창
   const isDouble = lastTap && (now - lastTap.t) < 900 && Math.hypot(x - lastTap.x, y - lastTap.y) < 60;
@@ -764,6 +770,7 @@ function handleTap(x, y) {
 
 function handleDoubleTap(x, y) {
   if (busy || !token) return;
+  if (movePickMode) return;
   if (stage === 0 || stage === 1) {
     const hit = globe.pick(x, y);
     if (!hit) return;
@@ -785,6 +792,7 @@ function handleDoubleTap(x, y) {
 }
 
 function handleSingleTap(x, y) {
+  if (movePickMode) { handleMovePickTap(x, y); return; }
   if (stage <= 1) {
     const hit = globe.pick(x, y);
     if (!hit) return;
@@ -898,10 +906,13 @@ function refreshCardTerritory() {
 }
 
 function syncCardButtons(terr) {
-  const btnApproach = $('#btnApproach'), btnClaim = $('#btnClaim'), btnAttack = $('#btnAttack'), btnGather = $('#btnGather');
+  const btnApproach = $('#btnApproach'), btnClaim = $('#btnClaim'), btnAttack = $('#btnAttack'), btnGather = $('#btnGather'), btnMoveZone = $('#btnMoveZone');
   const actions = $('#infoActions');
   actions.hidden = false;
   btnGather.hidden = true;
+  // v2.5.0 — 2차/3차에서 내 유닛이 1명 이상 선택되어 있으면 '다른 구역으로 이동' 버튼을 보여준다
+  const moveIds = movableSelectedIds();
+  if (btnMoveZone) btnMoveZone.hidden = !(stage >= 2 && moveIds.length > 0);
   // 확대 버튼
   if (stage < 3) {
     btnApproach.hidden = false;
@@ -916,7 +927,21 @@ function syncCardButtons(terr) {
   }
   const btnHomeEl = $('#btnHome');
   if (btnHomeEl) btnHomeEl.hidden = !(terr && terr.mine && stage < 3 && token && gameState);
-  actions.hidden = btnApproach.hidden && btnClaim.hidden && btnAttack.hidden && btnGather.hidden && (!btnHomeEl || btnHomeEl.hidden);
+  actions.hidden = btnApproach.hidden && btnClaim.hidden && btnAttack.hidden && btnGather.hidden && (!btnMoveZone || btnMoveZone.hidden) && (!btnHomeEl || btnHomeEl.hidden);
+}
+
+// v2.5.0 — 현재 월드(2차/3차)에서 선택된 내 유닛 중 실제로 이동 출발할 수 있는 유닛 ID 목록
+function movableSelectedIds() {
+  if (!gameState || !token || stage < 2) return [];
+  const w = controlWorld();
+  if (!w || !w.getSelectedUnits) return [];
+  const ids = w.getSelectedUnits().map(Number).filter(Number.isFinite);
+  return ids.filter((id) => {
+    const u = gameState.myUnits.find((x) => x.id === id);
+    if (!u || !u.tcode || u.tcode === '__moving__') return false;
+    const t = gameState.territories.find((x) => x.code === u.tcode);
+    return !!(t && t.mine);
+  });
 }
 
 function zoneInfoAt(lat, lng) {
@@ -976,6 +1001,7 @@ function selectGlobeMan(man) {
   $('#btnApproach').hidden = false;
   $('#btnApproach').textContent = '이 지점 2차 재구성 →';
   $('#btnClaim').hidden = true; $('#btnAttack').hidden = true;
+  const mvGlobe = $('#btnMoveZone'); if (mvGlobe) mvGlobe.hidden = true;
   $('#infoActions').hidden = false;
   $('#infoFoot').textContent = '연속 두 번 터치하면 이 주변을 새로 빚은 2차 월드로 들어갑니다.';
   lastPoint = { lat: man.lat, lng: man.lng };
@@ -1007,7 +1033,9 @@ function selectMiniMan(man) {
     fillRowsFromTerritory(terr, miniWorld.field.biomeAt(man.x, man.z));
   }
   $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
-  $('#infoActions').hidden = true;
+  const canMoveMini = own && movableSelectedIds().includes(Number(man.unitId));
+  const mvMini = $('#btnMoveZone'); if (mvMini) mvMini.hidden = !canMoveMini;
+  $('#infoActions').hidden = !canMoveMini;
   $('#infoFoot').textContent = own
     ? '조이스틱으로 걷거나 바다를 수영하세요(체력 소모). 자원 노드를 탭해 그 자원을 채집하도록 지시할 수 있습니다 — 가서 캐고 돌아와야 창고에 적재됩니다.'
     : '다른 플레이어의 인간입니다.';
@@ -1039,7 +1067,9 @@ function selectRegionMan(ent) {
   $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
   const bh = $('#btnHome'); if (bh) bh.hidden = true;
   const bm = $('#btnMoveBuilding'); if (bm) bm.hidden = true;
-  $('#infoActions').hidden = true;
+  const canMoveReg = !!ent.isOwn && movableSelectedIds().includes(Number(ent.unitId));
+  const mvReg = $('#btnMoveZone'); if (mvReg) mvReg.hidden = !canMoveReg;
+  $('#infoActions').hidden = !canMoveReg;
   $('#infoFoot').textContent = ent.isOwn
     ? '가상 조이스틱으로 선택한 인간이 2차 월드 안을 직접 걷습니다. 길게 눌러 드래그하거나 Alt/Ctrl+드래그로 여러 인간을 선택할 수 있습니다. 지면 탭은 구역 정보 확인만 합니다.'
     : '다른 플레이어의 인간입니다.';
@@ -1107,6 +1137,7 @@ function selectMiniNode(node) {
   $('#terrBox').hidden = false;
   $('#statusBox').hidden = true;
   $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true;
+  const mvNode = $('#btnMoveZone'); if (mvNode) mvNode.hidden = true;
   const btnG = $('#btnGather');
   btnG.hidden = !mineHere;
   const selN = miniWorld.getSelectedUnits ? miniWorld.getSelectedUnits().length : 0;
@@ -1169,15 +1200,41 @@ $('#btnApproach').addEventListener('click', () => {
   const r = canvas.getBoundingClientRect();
   goToStage(Math.min(3, stage + 1), { lat: cardTarget.lat, lng: cardTarget.lng, via: 'button', tapPoint: centerPoint() });
 });
-$('#btnClaim').addEventListener('click', async () => {
-  if (!cardTarget || !cardTarget.code) return;
-  await claimTerritory(cardTarget.code);
+// v2.5.0 — 2차/3차에서 내 유닛이 선택되어 있으면 그 유닛들로 [군사] 탭 체크를 미리 채운다(출발 구역도 그 유닛들의 구역으로)
+function prefillMilFromSelection() {
+  if (!gameState) return false;
+  const ids = movableSelectedIds();
+  if (!ids.length) return false;
+  const ownSet = new Set(ownTerritories().map((t) => t.code));
+  const units = ids.map((id) => gameState.myUnits.find((u) => u.id === id)).filter((u) => u && ownSet.has(u.tcode));
+  if (!units.length) return false;
+  const from = units[0].tcode;
+  const same = units.filter((u) => u.tcode === from).map((u) => u.id);
+  if (!same.length) return false;
+  ui.milFrom = from;
+  ui.milSelFrom = from;
+  ui.milSelected = new Set(same);
+  return true;
+}
+
+$('#btnClaim').addEventListener('click', () => {
+  if (!cardTarget || !cardTarget.code || movePickMode) return;
+  prefillMilFromSelection();
+  ui.milTarget = cardTarget.code;
+  openSheet('military');
 });
 $('#btnGather').addEventListener('click', () => { assignGatherFromNode(); });
 $('#btnAttack').addEventListener('click', () => {
-  if (!cardTarget || !cardTarget.code) return;
+  if (!cardTarget || !cardTarget.code || movePickMode) return;
+  prefillMilFromSelection();
   ui.milTarget = cardTarget.code;
   openSheet('military');
+});
+$('#btnMoveZone').addEventListener('click', () => {
+  if (movePickMode) return;
+  const ids = movableSelectedIds();
+  if (!ids.length) { showToast('이동할 인간을 먼저 선택해 주세요.', 'err', 2200); return; }
+  startMovePick(ids);
 });
 
 async function claimTerritory(code) {
@@ -1215,6 +1272,198 @@ async function claimTerritory(code) {
     lastErr = r.error || '실패';
   }
   showToast('점령 파견 실패: ' + lastErr, 'err', 3000);
+}
+
+// ===========================================================================
+// v2.5.0 — 지도에서 구역 탭 이동 (movePickMode)
+//  2차/3차 정보 카드 [다른 구역으로 이동] · [인간] 탭 [이동] · [군사] 탭 [지도에서 고르기]
+//  → 상단 배너 + 지구본/2차 지도에서 목적지 구역 탭 → 경로 미리보기 + 출발 확인 바
+// ===========================================================================
+function routeKoOf(r) { return r === 'land' ? '육로' : r === 'naval' ? '해로' : '항로'; }
+function movePickKindKo(kind) { return kind === 'transfer' ? '이동' : kind === 'claim' ? '점령' : '공격'; }
+
+function updateMovePickHighlight() {
+  const mp = movePickMode;
+  const dest = mp && mp.dest && gameState ? gameState.territories.find((t) => t.code === mp.dest) : null;
+  if (globe) globe.setMarker(dest ? dest.lat : null, dest ? dest.lng : null);
+  if (regionWorld) {
+    if (dest) {
+      const [x, z] = regionWorld.field.fromLatLng(dest.lat, dest.lng);
+      regionWorld.setMarker(x, z);
+    } else regionWorld.setMarker(null);
+  }
+  drawGlobeOwnership();
+}
+
+function renderMovePickUi() {
+  const banner = $('#movePickBanner'), bar = $('#movePickBar');
+  if (!banner || !bar) return;
+  if (!movePickMode) { banner.hidden = true; bar.hidden = true; return; }
+  const mp = movePickMode;
+  const fromT = gameState ? gameState.territories.find((t) => t.code === mp.from) : null;
+  banner.hidden = false;
+  $('#movePickText').textContent = `이동할 구역 탭 (유닛 ${mp.unitIds.length}명)`;
+  $('#movePickSub').textContent = `출발 ${mp.from}${fromT ? ' · ' + fromT.name : ''}`;
+  if (!mp.dest) { bar.hidden = true; return; }
+  const dt = gameState ? gameState.territories.find((t) => t.code === mp.dest) : null;
+  bar.hidden = false;
+  $('#movePickRouteText').textContent = `${mp.from} → ${mp.dest}`;
+  $('#movePickNames').textContent = `${fromT ? fromT.name : mp.from} → ${dt ? dt.name : mp.dest}`;
+  const detail = $('#movePickDetail');
+  detail.classList.remove('ok', 'err');
+  if (mp.loading) detail.textContent = '경로 확인 중…';
+  else if (mp.error) { detail.textContent = mp.error; detail.classList.add('err'); }
+  else if (mp.route) {
+    detail.textContent = `${routeKoOf(mp.route.route)} · 거리 ${Math.round(mp.route.dist).toLocaleString('ko-KR')}km · 예상 ${mp.route.sec}초`;
+    detail.classList.add('ok');
+  } else detail.textContent = '';
+  const go = $('#movePickGo');
+  if (go) {
+    go.textContent = mp.kind === 'claim' ? '점령 출발' : mp.kind === 'attack' ? '공격 출발' : '이동 출발';
+    go.disabled = !(mp.route && !mp.error && !mp.loading && !mp.sending && mp.dest && mp.dest !== mp.from);
+    go.dataset.kind = mp.kind || '';
+  }
+}
+
+async function startMovePick(unitIdsIn, { from: fromIn = null } = {}) {
+  if (!gameState || !token) { showToast('먼저 닉네임으로 입장하세요.', 'err', 2200); return false; }
+  if (busy) { showToast('화면 전환 중입니다. 잠시 후 다시 시도해 주세요.', '', 1800); return false; }
+  const ids = [...new Set((unitIdsIn || []).map(Number).filter(Number.isFinite))];
+  const ownSet = new Set(ownTerritories().map((t) => t.code));
+  let units = ids.map((id) => gameState.myUnits.find((u) => u.id === id)).filter((u) => u && u.tcode && ownSet.has(u.tcode));
+  if (fromIn) units = units.filter((u) => u.tcode === fromIn);
+  if (!units.length) { showToast('내 구역에 있는 유닛만 이동할 수 있습니다.', 'err', 2600); return false; }
+  const from = units[0].tcode;
+  const useIds = units.filter((u) => u.tcode === from).map((u) => u.id);
+  if (!useIds.length) { showToast('출발 구역에 있는 유닛이 없습니다.', 'err', 2400); return false; }
+  if (placeMode) exitPlacement();
+  closeSheetSoft();
+  clearSelection();
+  clearPendingTap();
+  movePickMode = { unitIds: useIds, from, dest: null, route: null, error: '', loading: false, kind: null, seq: 0, sending: false };
+  resFinderOpen = false;
+  renderMovePickUi();
+  updateMovePickHighlight();
+  renderResFinder();
+  if (globe) globe.setAutoRotate(false);
+  showToast(`이동할 구역을 탭하세요 — 유닛 ${useIds.length}명 · 출발 ${from}`, '', 2600);
+  // 3차(단일 구역 초근접)에 있었다면 전체 지구(0단계)로 부드럽게 빠져나와 가까운·먼 구역을 모두 탭할 수 있게 한다
+  if (stage === 3) {
+    await goToStage(0, { via: 'button', tapPoint: centerPoint() });
+    if (movePickMode) { updateMovePickHighlight(); renderMovePickUi(); }
+  }
+  return true;
+}
+
+function exitMovePick() {
+  if (!movePickMode) return;
+  movePickMode = null;
+  renderMovePickUi();
+  updateMovePickHighlight();
+  renderResFinder();
+}
+
+async function pickMoveDestination(code) {
+  if (!movePickMode || !gameState) return;
+  const mp = movePickMode;
+  const dt = gameState.territories.find((t) => t.code === code);
+  if (!dt) return;
+  const seq = ++mp.seq;
+  mp.dest = code;
+  mp.route = null;
+  mp.error = '';
+  mp.loading = true;
+  mp.sending = false;
+  mp.kind = dt.mine ? 'transfer' : (!dt.owner ? 'claim' : 'attack');
+  if (code === mp.from) {
+    mp.loading = false;
+    mp.kind = null;
+    mp.error = '출발 구역과 같은 구역입니다 — 다른 구역을 탭하세요.';
+    renderMovePickUi(); updateMovePickHighlight();
+    return;
+  }
+  if (mp.kind === 'attack') {
+    if (dt.owner && dt.owner.protected) {
+      mp.loading = false;
+      mp.error = `${dt.owner.nickname}님이 초보자 보호 중입니다 — 공격할 수 없습니다.`;
+      renderMovePickUi(); updateMovePickHighlight();
+      return;
+    }
+    if (gameState.me && gameState.me.protected) {
+      mp.loading = false;
+      mp.error = '초보자 보호 중에는 다른 플레이어를 공격할 수 없습니다.';
+      renderMovePickUi(); updateMovePickHighlight();
+      return;
+    }
+  }
+  renderMovePickUi(); updateMovePickHighlight();
+  let r = null;
+  try { r = await apiPost('/api/ed/route', { from: mp.from, to: code, unitIds: mp.unitIds }); }
+  catch (_) { r = { ok: false, error: '경로 확인 실패 — 연결을 확인해 주세요.' }; }
+  if (movePickMode !== mp || mp.seq !== seq) return;
+  mp.loading = false;
+  if (r && r.ok && r.route) { mp.route = { route: r.route, dist: r.dist, sec: r.sec }; mp.error = ''; }
+  else { mp.route = null; mp.error = (r && r.error) || '이 구역으로는 이동할 수 없습니다.'; }
+  renderMovePickUi();
+}
+
+async function confirmMovePick() {
+  if (!movePickMode || !gameState) return;
+  const mp = movePickMode;
+  if (!mp.dest || mp.loading || mp.sending || mp.error || !mp.route) return;
+  const dt = gameState.territories.find((t) => t.code === mp.dest);
+  if (!dt) return;
+  const kind = dt.mine ? 'transfer' : (!dt.owner ? 'claim' : 'attack');
+  mp.sending = true;
+  renderMovePickUi();
+  let r = null;
+  try { r = await apiPost('/api/ed/move', { kind, from: mp.from, to: mp.dest, unitIds: mp.unitIds }); }
+  catch (_) { r = { ok: false, error: '이동 요청 실패 — 연결을 확인해 주세요.' }; }
+  mp.sending = false;
+  if (movePickMode !== mp) return;
+  if (!r || !r.ok) {
+    showToast((r && r.error) || '이동 실패', 'err', 3200);
+    mp.error = (r && r.error) || '이동 실패';
+    mp.route = null;
+    renderMovePickUi();
+    return;
+  }
+  const n = mp.unitIds.length;
+  showToast(`${movePickKindKo(kind)} 출발 — ${mp.from} → ${mp.dest} · ${routeKoOf(r.route.route)} ${r.route.sec}초 후 도착 (${n}명)`, 'ok', 3400);
+  exitMovePick();
+  await refreshState();
+}
+
+function handleMovePickTap(x, y) {
+  if (!movePickMode || !gameState) return;
+  let lat = null, lng = null;
+  if (stage <= 1) {
+    if (!globe) return;
+    const hit = globe.pick(x, y);
+    if (!hit) return;
+    if (hit.type === 'man') { lat = hit.man.lat; lng = hit.man.lng; } else { lat = hit.lat; lng = hit.lng; }
+  } else if (stage === 2 && regionWorld) {
+    const hit = regionWorld.pick(x, y);
+    if (!hit) return;
+    lat = hit.lat; lng = hit.lng;
+  } else { showToast('전체 지구·1차·2차 지도에서 구역을 탭해 주세요.', '', 2000); return; }
+  const code = territoryCodeAt(lat, lng);
+  const t = code && gameState.territories.find((z) => z.code === code);
+  if (!t) { showToast('바다가 아닌 육지 구역을 탭해 주세요.', '', 1800); return; }
+  pickMoveDestination(t.code);
+}
+
+function setupMovePickUi() {
+  const cancel = () => { if (!movePickMode) return; exitMovePick(); showToast('이동을 취소했습니다.', '', 1400); };
+  $('#movePickCancel').addEventListener('click', cancel);
+  $('#movePickCancelBar').addEventListener('click', cancel);
+  $('#movePickGo').addEventListener('click', () => { confirmMovePick(); });
+  $('#movePickRepick').addEventListener('click', () => {
+    if (!movePickMode) return;
+    movePickMode.seq++;
+    movePickMode.dest = null; movePickMode.route = null; movePickMode.error = ''; movePickMode.loading = false; movePickMode.kind = null; movePickMode.sending = false;
+    renderMovePickUi(); updateMovePickHighlight();
+  });
 }
 
 // ===========================================================================
@@ -1266,7 +1515,7 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.4.1 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.5.0 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
     '한 손가락(좌클릭) 드론 이동 · 두 손가락(우클릭/Shift) 회전 · 핀치/휠 확대 · 연속 두 번 터치 → 2차',
@@ -1303,7 +1552,7 @@ function homeOrCameraRef() {
 function renderResFinder() {
   const root = $('#resFinder');
   if (!root) return;
-  root.hidden = !gameState || stage > 1;
+  root.hidden = !gameState || stage > 1 || !!movePickMode;
   const toggle = $('#rfToggle'), panel = $('#rfPanel');
   toggle.setAttribute('aria-expanded', resFinderOpen ? 'true' : 'false');
   panel.hidden = !resFinderOpen;
@@ -1507,6 +1756,7 @@ const TABS = [
   { id: 'research', ko: '연구' }, { id: 'military', ko: '군사' }, { id: 'map', ko: '지도' }
 ];
 function openSheet(tab) {
+  if (movePickMode) exitMovePick(); // v2.5.0 — 시트을 열면 지도 구역 고르기 모드는 종료
   ui.sheetTab = tab;
   $('#sheet').hidden = false;
   for (const b of document.querySelectorAll('#menuTabs button')) b.classList.toggle('active', b.dataset.tab === tab);
@@ -1549,13 +1799,15 @@ function doneBuildingSet() {
   if (!gameState) return new Set();
   return new Set(gameState.buildings.filter((b) => b.status === 'done').map((b) => b.type));
 }
-function renderSheet() {
+function renderSheet(opts = {}) {
   if (!ui.sheetTab || !gameState) return;
   const tabsEl = $('#sheetTabs');
   tabsEl.innerHTML = TABS.map((t) => `<button type="button" data-stab="${t.id}" class="${t.id === ui.sheetTab ? 'active' : ''}">${t.ko}</button>`).join('');
   const body = $('#sheetBody');
   const fn = { char: renderCharTab, build: renderBuildTab, craft: renderCraftTab, research: renderResearchTab, military: renderMilitaryTab, map: renderMapTab }[ui.sheetTab];
+  const prevScroll = body.scrollTop;
   body.innerHTML = fn ? fn() : '';
+  body.scrollTop = opts.keepScroll ? prevScroll : 0;
 }
 
 function renderCharTab() {
@@ -1587,6 +1839,7 @@ function renderCharTab() {
       <div class="item-actions">
         <select class="mini-select" data-act="role" data-unit="${u.id}" data-testid="role-${u.id}">${roleOpts.replace(`value="${u.role}"`, `value="${u.role}" selected`)}</select>
         <button class="mini-btn primary" data-act="focus-unit" data-unit="${u.id}" data-testid="focus-unit-${u.id}">3차에서 조종</button>
+        <button class="mini-btn" data-act="unit-move" data-unit="${u.id}" data-testid="unit-move-${u.id}" ${u.moving || !u.tcode || u.tcode === '__moving__' ? 'disabled' : ''}>이동</button>
       </div>
       <div class="item-actions">
         <select class="mini-select" data-act="gather-node" data-unit="${u.id}" data-testid="gather-${u.id}">${gOpts}</select>
@@ -1736,13 +1989,22 @@ function renderResearchTab() {
   return html;
 }
 
-function renderMilitaryTab() {
+// ===========================================================================
+// v2.5.0 — [군사] 탭: 구역 검색 필터 · 빠른 대상 칩 · 전체 선택/해제 · 지도에서 고르기
+// ===========================================================================
+function milOptLabel(t, st, onlineSet) {
+  const owner = t.owner
+    ? (t.owner.nickname + (t.owner.pid === st.me.pid ? ' · 나' : '') + (onlineSet.has(t.owner.pid) ? ' · 온라인' : '') + (t.owner.protected ? ' · 보호 중' : ''))
+    : '빈 구역';
+  return `${t.name} (${t.code}) — ${owner}${t.biomeKo ? ' · ' + t.biomeKo : ''}`;
+}
+
+function milFilterState() {
   const st = gameState;
   const own = ownTerritories();
-  if (!own.length) return `<div class="empty">소유한 영토가 없습니다.</div>`;
-  const from = ui.milFrom && own.some((t) => t.code === ui.milFrom) ? ui.milFrom : own[0].code;
-  const fromT = st.territories.find((t) => t.code === from);
-  const units = fromT.units.filter((u) => u.mine);
+  const from = ui.milFrom && own.some((t) => t.code === ui.milFrom) ? ui.milFrom : (own[0] ? own[0].code : null);
+  const fromT = from ? st.territories.find((t) => t.code === from) : null;
+  const units = fromT ? fromT.units.filter((u) => u.mine) : [];
   // v2.4.1 — 체크박스 선택 상태는 ui.milSelected에 보관: 기본은 모두 미체크, 출발 구역이 바뀌면 초기화, 현재 구역의 내 유닛만 유지
   if (!(ui.milSelected instanceof Set)) ui.milSelected = new Set();
   if (ui.milSelFrom !== from) { ui.milSelected.clear(); ui.milSelFrom = from; }
@@ -1750,31 +2012,86 @@ function renderMilitaryTab() {
   const targets = st.territories.filter((t) => t.code !== from);
   const onlineSet = new Set(st.online || []);
   // v2.2.0 — 실제 국가명 대신 "참가 플레이어 기준"으로 대상을 묶는다: 온라인 플레이어 → 내 구역 → 인접 빈 구역 → 그 외
-  const onlineT = targets.filter((t) => t.owner && onlineSet.has(t.owner.pid));
-  const mineT = targets.filter((t) => t.mine);
-  const adjEmpty = targets.filter((t) => !t.owner && (fromT.neighbors || []).includes(t.code));
-  const used = new Set([...onlineT, ...mineT, ...adjEmpty].map((t) => t.code));
-  const restT = targets.filter((t) => !used.has(t.code));
+  const onlineAll = targets.filter((t) => t.owner && onlineSet.has(t.owner.pid) && !t.mine);
+  const mineAll = targets.filter((t) => t.mine);
+  const adjAll = targets.filter((t) => !t.owner && fromT && (fromT.neighbors || []).includes(t.code));
+  const used = new Set([...onlineAll, ...mineAll, ...adjAll].map((t) => t.code));
+  const restAll = targets.filter((t) => !used.has(t.code));
+  // v2.5.0 — 구역 번호·이름·바이옴·자원·플레이어 닉네임으로 즉시 필터 (예: 28, 산악, 석탄, 닉네임)
+  const q = (ui.milSearch || '').trim().toLowerCase();
+  const words = q ? q.split(/\s+/).filter(Boolean) : [];
+  const match = (t) => {
+    if (!words.length) return true;
+    const res = (t.resources || []).map((k) => `${RES_SHORT[k] || ''} ${RES_KO[k] || ''} ${k}`);
+    const hay = [
+      t.code, t.name, t.zoneNo != null ? `구역 ${t.zoneNo}` : '', String(t.zoneNo != null ? t.zoneNo : ''),
+      t.biomeKo || '', t.continentKo || '', t.owner ? t.owner.nickname : '빈 구역', ...res
+    ].join(' ').toLowerCase();
+    return words.every((w) => hay.includes(w));
+  };
+  const onlineT = onlineAll.filter(match), mineT = mineAll.filter(match), adjEmpty = adjAll.filter(match), restT = restAll.filter(match);
   const allOrdered = [...onlineT, ...mineT, ...adjEmpty, ...restT];
-  const target = ui.milTarget && allOrdered.some((t) => t.code === ui.milTarget) ? ui.milTarget
-    : (onlineT[0] || mineT[0] || adjEmpty[0] || restT[0] || targets[0] || { code: '' }).code;
-  const tt = st.territories.find((t) => t.code === target) || targets[0];
+  const target = ui.milTarget && allOrdered.some((t) => t.code === ui.milTarget) ? ui.milTarget : (allOrdered[0] ? allOrdered[0].code : null);
+  const tt = target ? (st.territories.find((t) => t.code === target) || null) : null;
+  return { st, own, from, fromT, units, onlineSet, onlineAll, mineAll, adjAll, onlineT, mineT, adjEmpty, restT, allOrdered, target, tt, q };
+}
+
+function milTargetSelectHtml(s) {
+  const { st, onlineSet, onlineT, mineT, adjEmpty, restT, target } = s;
+  const opt = (t) => `<option value="${t.code}" ${t.code === target ? 'selected' : ''}>${milOptLabel(t, st, onlineSet)}</option>`;
+  const og = (label, arr) => arr.length ? `<optgroup label="${label}">${arr.map(opt).join('')}</optgroup>` : '';
+  const opts = og('🟢 온라인 참가 플레이어 구역', onlineT) + og('🏠 내 구역 (이동·귀환)', mineT) + og('🚩 인접 빈 구역 (바로 점령)', adjEmpty) + og('그 외 구역', restT);
+  return opts || `<option value="">검색 결과 없음</option>`;
+}
+
+function milQuickHtml(s) {
+  const { adjAll, mineAll, target } = s;
+  const chip = (t) => `<button type="button" class="mq-chip${t.code === target ? ' active' : ''}" data-act="mil-quick" data-code="${t.code}" data-testid="mil-quick-${t.code}">${t.code}<span>${t.zoneNo != null ? '구역 ' + t.zoneNo : escAttr(t.name)}</span></button>`;
+  let html = '';
+  if (adjAll.length) html += `<div class="mq-group"><span class="mq-label">인접 빈 구역</span><div class="mq-chips">${adjAll.slice(0, 4).map(chip).join('')}</div></div>`;
+  if (mineAll.length) html += `<div class="mq-group"><span class="mq-label">내 구역</span><div class="mq-chips">${mineAll.slice(0, 4).map(chip).join('')}</div></div>`;
+  return html;
+}
+
+function milTargetPaneHtml(s) {
+  const { tt, units } = s;
+  if (!tt) return `<div class="empty" data-testid="mil-no-target">검색 결과가 없습니다. 다른 검색어를 입력해 보세요.</div>`;
+  return `<div class="grp-title" data-testid="mil-target-name">${tt.name} <span class="item-sub">${tt.code}${tt.biomeKo ? ' · ' + tt.biomeKo : ''}</span></div>
+    <div class="terr-box" style="border-top:0;padding-top:0;margin-top:0">${terrBoxHtml(tt)}</div>
+    <div class="item-actions" style="margin-top:8px">
+      <button class="mini-btn primary" data-act="mil-go" data-kind="${tt.owner ? 'attack' : 'claim'}" data-testid="mil-go" ${units.length ? '' : 'disabled'}>${tt.owner ? (tt.mine ? '이동' : '공격 파견') : '점령 파견'}</button>
+      ${tt.mine ? `<button class="mini-btn" data-act="mil-go" data-kind="transfer" data-testid="mil-transfer">내 영토로 이동</button>` : ''}
+      <button class="mini-btn" data-act="mil-route" data-testid="mil-route">경로 확인</button>
+    </div>
+    <p class="item-sub" id="milRouteInfo" data-testid="mil-route-info">육로: 인접 구역(서로 맞닿은 동일 넓이 구역) · 해로: 항구+수송선/구축함/항모 · 항로: 공항+수송기/전투기/헬기. 섬·비인접 구역은 해로/항로만 가능합니다.</p>`;
+}
+
+function renderMilitaryTab() {
+  const s = milFilterState();
+  const { st, own, from, units, target, tt, q } = s;
+  if (!own.length) return `<div class="empty">소유한 영토가 없습니다.</div>`;
   const moving = st.movements.filter((m) => m.status === 'moving');
-  const opt = (t) => `<option value="${t.code}" ${t.code === target ? 'selected' : ''}>${t.name} (${t.code}) — ${t.owner ? (t.owner.nickname + (t.owner.pid === st.me.pid ? ' · 나' : '') + (onlineSet.has(t.owner.pid) ? ' · 온라인' : '') + (t.owner.protected ? ' 🛡️' : '')) : '빈 구역'}</option>`;
-  const optGroup = (label, arr) => arr.length ? `<optgroup label="${label}">${arr.map(opt).join('')}</optgroup>` : '';
   let html = `<div class="mil-note" data-testid="protect-note">🛡️ 초보자 보호: 건물 2개를 완공하기 전까지 다른 플레이어의 공격·피격으로부터 보호됩니다. 내 구역으로의 이동·귀환은 보호 중에도 바로 가능합니다.</div>
   <div class="bar-line">
     <span class="item-sub">출발</span><select class="mini-select" data-act="mil-from" data-testid="mil-from">${own.map((t) => `<option value="${t.code}" ${t.code === from ? 'selected' : ''}>${t.name} (인간 ${t.units.filter((u) => u.mine).length})</option>`).join('')}</select>
   </div>
-  <div class="bar-line">
-    <span class="item-sub">대상</span><select class="mini-select" data-act="mil-target" data-testid="mil-target">
-      ${optGroup('🟢 온라인 참가 플레이어 구역', onlineT)}
-      ${optGroup('🏠 내 구역 (이동·귀환)', mineT)}
-      ${optGroup('🚩 인접 빈 구역 (바로 점령)', adjEmpty)}
-      ${optGroup('그 외 구역', restT)}
-    </select>
+  <div class="mil-search-row">
+    <input type="search" class="mini-input mil-search" id="milSearch" data-testid="mil-search" placeholder="구역 번호·이름·바이옴·자원 검색 (예: 28, 산악, 석탄)" value="${escAttr(ui.milSearch || '')}" autocomplete="off" enterkeyhint="search" aria-label="대상 구역 검색" />
+    <button type="button" class="mini-btn tiny" id="milSearchClear" data-act="mil-search-clear" data-testid="mil-search-clear" ${q ? '' : 'hidden'}>지우기</button>
+  </div>
+  <div class="mil-quick" id="milQuick" data-testid="mil-quick">${milQuickHtml(s)}</div>
+  <div class="bar-line mil-target-row">
+    <span class="item-sub">대상</span>
+    <select class="mini-select" id="milTargetSel" data-act="mil-target" data-testid="mil-target">${milTargetSelectHtml(s)}</select>
+    <button type="button" class="mini-btn" data-act="mil-pick-map" data-testid="mil-pick-map"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6.5l6-2.5 6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5V6.5z"/><path d="M9 4v13.5M15 6.5V20"/></svg>지도에서 고르기</button>
   </div>`;
-  html += `<div class="grp-title" data-testid="mil-unit-title">파견할 유닛 (${units.length}) · 선택 <span id="milSelCount" data-testid="mil-sel-count">${ui.milSelected.size}</span></div>`;
+  html += `<div class="grp-title mil-unit-head" data-testid="mil-unit-title">
+    <span>파견할 유닛 (${units.length}) · 선택 <span id="milSelCount" data-testid="mil-sel-count">${ui.milSelected.size}</span></span>
+    <span class="mil-sel-btns">
+      <button type="button" class="mini-btn tiny" data-act="mil-select-all" data-testid="mil-select-all" ${units.length ? '' : 'disabled'}>전체 선택</button>
+      <button type="button" class="mini-btn tiny" data-act="mil-select-none" data-testid="mil-select-none" ${ui.milSelected.size ? '' : 'disabled'}>선택 해제</button>
+    </span>
+  </div>`;
   if (!units.length) html += `<div class="empty">이 영토에는 파견할 유닛이 없습니다. 인간은 [생산]에서 훈련하거나 다른 영토에서 보낼 수 있습니다.</div>`;
   else {
     html += `<div class="chk-row" data-testid="mil-units">` + units.map((u) => {
@@ -1784,12 +2101,7 @@ function renderMilitaryTab() {
       return `<label class="chk"><input type="checkbox" data-act="mil-unit" value="${u.id}" ${on ? 'checked' : ''} />${ko} <span class="item-sub">#${u.id}</span>${atk}</label>`;
     }).join('') + `</div>`;
   }
-  html += `<div class="grp-title">${tt.name}</div><div class="terr-box" style="border-top:0;padding-top:0;margin-top:0">${terrBoxHtml(tt)}</div>`;
-  html += `<div class="item-actions" style="margin-top:8px">
-    <button class="mini-btn primary" data-act="mil-go" data-kind="${tt.owner ? 'attack' : 'claim'}" data-testid="mil-go" ${units.length ? '' : 'disabled'}>${tt.owner ? (tt.mine ? '이동' : '공격 파견') : '점령 파견'}</button>
-    ${tt.mine ? `<button class="mini-btn" data-act="mil-go" data-kind="transfer" data-testid="mil-transfer">내 영토로 이동</button>` : ''}
-    <button class="mini-btn" data-act="mil-route" data-testid="mil-route">경로 확인</button>
-  </div><p class="item-sub" id="milRouteInfo" data-testid="mil-route-info">육로: 인접 구역(서로 맞닿은 동일 넓이 구역) · 해로: 항구+수송선/구축함/항모 · 항로: 공항+수송기/전투기/헬기. 섬·비인접 구역은 해로/항로만 가능합니다.</p>`;
+  html += `<div id="milTargetPane" data-testid="mil-target-pane">${milTargetPaneHtml(s)}</div>`;
   if (moving.length) {
     html += `<div class="grp-title">진행 중인 이동</div>`;
     for (const m of moving) {
@@ -1802,6 +2114,20 @@ function renderMilitaryTab() {
   html += `<div class="grp-title">전투 · 영토 소식</div>`;
   html += logs.length ? logs.map((e) => `<div class="list-row"><div class="grow sub">${e.text}</div></div>`).join('') : `<div class="empty">아직 전투 기록이 없습니다.</div>`;
   return html;
+}
+
+// v2.5.0 — 검색어 입력 중(IME 입력 포함)에는 검색창 DOM을 유지한 채 대상 목록·빠른 칩·대상 정보만 갱신
+function refreshMilFilterDom() {
+  if (ui.sheetTab !== 'military' || !gameState) return;
+  const s = milFilterState();
+  const sel = document.getElementById('milTargetSel');
+  if (sel) sel.innerHTML = milTargetSelectHtml(s);
+  const quick = document.getElementById('milQuick');
+  if (quick) quick.innerHTML = milQuickHtml(s);
+  const pane = document.getElementById('milTargetPane');
+  if (pane) pane.innerHTML = milTargetPaneHtml(s);
+  const clr = document.getElementById('milSearchClear');
+  if (clr) clr.hidden = !(ui.milSearch || '').trim();
 }
 
 function renderMapTab() {
@@ -1939,6 +2265,7 @@ function selectBuildingInfo(entry) {
   $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
   const bh = $('#btnHome'); if (bh) bh.hidden = true;
   const bm = $('#btnMoveBuilding'); if (bm) bm.hidden = false;
+  const mvBld = $('#btnMoveZone'); if (mvBld) mvBld.hidden = true;
   $('#infoActions').hidden = false;
   $('#infoFoot').textContent = '건물 위치 이동을 누른 뒤 원하는 땅을 탭하면 건물을 옮길 수 있습니다.';
 }
@@ -1991,8 +2318,12 @@ function applyMultiSelection(ids) {
   $('#infoLatLng').textContent = '—';
   fillRows({});
   $('#terrBox').hidden = true; $('#statusBox').hidden = true;
-  $('#infoActions').hidden = true;
-  $('#infoFoot').textContent = '조이스틱으로 선택한 인간들이 모두 함께 걷습니다. 자원 노드를 탭해 채집 지시하면 선택된 인간들이 모두 투입됩니다.';
+  $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true; $('#btnGather').hidden = true;
+  const bhM = $('#btnHome'); if (bhM) bhM.hidden = true;
+  const canMoveMulti = movableSelectedIds().length > 0;
+  const mvMulti = $('#btnMoveZone'); if (mvMulti) mvMulti.hidden = !canMoveMulti;
+  $('#infoActions').hidden = !canMoveMulti;
+  $('#infoFoot').textContent = '조이스틱으로 선택한 인간들이 모두 함께 걷습니다. 자원 노드를 탭해 채집 지시하면 선택된 인간들이 모두 투입됩니다. 다른 구역으로 보내려면 [다른 구역으로 이동]을 누르세요.';
   syncJoystickUi();
 }
 
@@ -2027,7 +2358,7 @@ $('#sheetBody').addEventListener('change', async (e) => {
   } else if (act === 'mil-from') {
     ui.milFrom = t.value; ui.milSelected = new Set(); ui.milSelFrom = t.value; renderSheet();
   } else if (act === 'mil-target') {
-    ui.milTarget = t.value; renderSheet();
+    ui.milTarget = t.value; renderSheet({ keepScroll: true });
   } else if (act === 'mil-unit') {
     // v2.4.1 — 체크박스 변경을 ui.milSelected에 반영 (재렌더? 없이 선택 인원만 갱신)
     const id = Number(t.value);
@@ -2036,6 +2367,13 @@ $('#sheetBody').addEventListener('change', async (e) => {
     const c = document.getElementById('milSelCount');
     if (c) c.textContent = String(ui.milSelected.size);
   }
+});
+// v2.5.0 — [군사] 탭 대상 구역 검색: 입력 즉시 필터 (검색창 입력 DOM은 유지해 IME·포커스가 끊기지 않는다)
+$('#sheetBody').addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t || t.id !== 'milSearch') return;
+  ui.milSearch = t.value || '';
+  refreshMilFilterDom();
 });
 $('#sheetBody').addEventListener('click', async (e) => {
   const sb = e.target.closest('[data-sub]');
@@ -2083,11 +2421,41 @@ $('#sheetBody').addEventListener('click', async (e) => {
       const own = miniWorld.men.find((m) => m.isOwn && m.unitId != null);
       if (own) selectMiniMan(own);
     }
+  } else if (act === 'unit-move') {
+    // v2.5.0 — [인간] 탭 유닛 카드 [이동]: 그 유닛 하나로 지도 구역 고르기 모드 시작
+    const id = Number(b.dataset.unit);
+    const u = gameState && gameState.myUnits.find((x) => x.id === id);
+    if (!u) return;
+    if (!u.tcode || u.tcode === '__moving__') { showToast('이동 중인 유닛은 출발할 수 없습니다.', 'err', 2200); return; }
+    const ut = gameState.territories.find((x) => x.code === u.tcode);
+    if (!ut || !ut.mine) { showToast('내 구역에 있는 유닛만 이동할 수 있습니다.', 'err', 2200); return; }
+    await startMovePick([id]);
+  } else if (act === 'mil-pick-map') {
+    // v2.5.0 — [군사] 탭 [지도에서 고르기]: 체크된 유닛(없으면 안내)으로 지도 구역 고르기 모드 시작
+    const fromSel = ui.milFrom || (ownTerritories()[0] && ownTerritories()[0].code);
+    const checkedIds = [...document.querySelectorAll('#sheetBody [data-act="mil-unit"]:checked')].map((x) => Number(x.value));
+    ui.milSelected = new Set(checkedIds);
+    if (!checkedIds.length) { showToast('파견할 유닛을 먼저 선택해 주세요.', 'err', 2400); return; }
+    await startMovePick(checkedIds, { from: fromSel });
+  } else if (act === 'mil-select-all') {
+    if (!(ui.milSelected instanceof Set)) ui.milSelected = new Set();
+    for (const c of document.querySelectorAll('#sheetBody [data-act="mil-unit"]')) ui.milSelected.add(Number(c.value));
+    renderSheet({ keepScroll: true });
+  } else if (act === 'mil-select-none') {
+    ui.milSelected = new Set();
+    renderSheet({ keepScroll: true });
+  } else if (act === 'mil-quick') {
+    ui.milTarget = b.dataset.code;
+    renderSheet({ keepScroll: true });
+  } else if (act === 'mil-search-clear') {
+    ui.milSearch = '';
+    renderSheet({ keepScroll: true });
   } else if (act === 'mil-go' || act === 'mil-route') {
     const kind = b.dataset.kind;
     const from = ui.milFrom || (ownTerritories()[0] && ownTerritories()[0].code);
     const targetSel = $('#sheetBody [data-act="mil-target"]');
-    const to = targetSel ? targetSel.value : ui.milTarget;
+    const to = (targetSel && targetSel.value) || ui.milTarget;
+    if (!to) { showToast('대상 구역을 먼저 선택해 주세요.', 'err', 2200); return; }
     ui.milTarget = to;
     // v2.4.1 — 체크된 유닛만 파견한다. 아무것도 체크되지 않았으면 전체를 보내지 않고 안내만 한다
     const unitIds = [...document.querySelectorAll('#sheetBody [data-act="mil-unit"]:checked')].map((x) => Number(x.value));
@@ -2158,7 +2526,7 @@ for (const b of document.querySelectorAll('#menuTabs button')) {
   });
 }
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if (ui.sheetTab) closeSheet(); else clearSelection(); }
+  if (e.key === 'Escape') { if (movePickMode) exitMovePick(); else if (ui.sheetTab) closeSheet(); else clearSelection(); }
   else if (e.key === ' ') { e.preventDefault(); setAutoRotate(!isAutoRotate()); }
   else if (e.key >= '0' && e.key <= '3') goToStage(Number(e.key), { via: 'button' });
   else if (e.key === '-' || e.key === 'Backspace') { if (stage > 0) goToStage(stage - 1, { via: 'button' }); }
@@ -2232,6 +2600,7 @@ async function boot() {
     setupJoinUi();
     setupAccountUi();
     setupResFinder();
+    setupMovePickUi();
     syncStageUi();
     requestAnimationFrame(frame);
     window.__clay = makeTestApi();
@@ -2498,7 +2867,7 @@ function computeMovingUnits() {
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.4.1',
+    version: '2.5.0',
     // v2.3.0 — E2E/자동화용 경량 상태(전체 상태 직렬화 없이 리센터링·오버레이만 확인)
     brief: () => ({
       stage, busy, world: activeKind, ctxLost: window.__ctxLost || 0, ctxRecovered: window.__ctxRecovered || 0,
@@ -2541,6 +2910,13 @@ function makeTestApi() {
     get resourceFilter() { return resFilter; },
     claim: claimTerritory,
     openSheet, closeSheet,
+    // v2.5.0 — 지도 구역 탭 이동 자동화용
+    startMovePick: (ids, opts) => startMovePick(ids, opts || {}),
+    pickMoveDest: (code) => pickMoveDestination(code),
+    confirmMovePick: () => confirmMovePick(),
+    exitMovePick: () => exitMovePick(),
+    get movePick() { return movePickMode ? { from: movePickMode.from, dest: movePickMode.dest, unitIds: [...movePickMode.unitIds], kind: movePickMode.kind, route: movePickMode.route && { ...movePickMode.route }, error: movePickMode.error, loading: movePickMode.loading } : null; },
+    get uiState() { return { sheetTab: ui.sheetTab, milFrom: ui.milFrom, milTarget: ui.milTarget, milSelected: [...ui.milSelected], milSearch: ui.milSearch || '' }; },
     territoryAt: (lat, lng) => { const t = territoryFor(lat, lng); return t ? { code: t.code, units: t.units.length, mineUnits: t.units.filter((u) => u.mine).length, blds: t.buildings.length, lat: t.lat, lng: t.lng } : null; },
     snapAt: (lat, lng) => snapAnchorForMini(lat, lng),
     snapshot() { return this.getState(); },
@@ -2555,7 +2931,7 @@ function makeTestApi() {
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.4.1', stage, world: activeKind, busy, joined, quality,
+        version: '2.5.0', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {
@@ -2571,6 +2947,12 @@ function makeTestApi() {
         card: { visible: !$('#infoCard').hidden, title: $('#infoTitle').textContent, kicker: $('#infoKicker').textContent, terr: $('#terrName') ? ($('#terrName').textContent || '') : '', biome: $('#infoBiome').textContent },
         sheet: { open: !$('#sheet').hidden, tab: ui.sheetTab },
         resourceFilter: resFilter, resFinderOpen,
+        movePick: movePickMode ? {
+          active: true, from: movePickMode.from, dest: movePickMode.dest, unitIds: [...movePickMode.unitIds], kind: movePickMode.kind,
+          route: movePickMode.route ? { ...movePickMode.route } : null, error: movePickMode.error, loading: !!movePickMode.loading,
+          detail: ($('#movePickDetail') || {}).textContent || '', goLabel: ($('#movePickGo') || {}).textContent || '', goDisabled: $('#movePickGo') ? !!$('#movePickGo').disabled : null
+        } : null,
+        mil: { from: ui.milFrom, target: ui.milTarget, selected: [...ui.milSelected], search: ui.milSearch || '' },
         placement: placeMode ? { ...placeMode } : null,
         movingUnits: (() => { try { return computeMovingUnits().length; } catch (_) { return 0; } })(),
         selectedUnits: (() => { const w = activeSelectWorld(); return w && w.getSelectedUnits ? w.getSelectedUnits() : []; })(),

@@ -697,3 +697,98 @@ select.mini-select, input.mini-input {
   .acct-field input { height: 44px; }
   .acct-primary, .acct-ghost { height: 46px; }
 }
+
+/* ==========================================================================
+   EARTH DOMINION v2.5.0 — 인간 지역 간 이동 UX (지도 구역 탭 이동 · [군사] 탭 개선)
+   ========================================================================== */
+.movepick-banner {
+  position: absolute; top: 112px; left: 50%; transform: translateX(-50%); z-index: 10;
+  display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px);
+  padding: 7px 8px 7px 13px; border-radius: 999px;
+  background: rgba(10, 18, 32, 0.94); border: 1px solid rgba(255, 212, 121, 0.78);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5); color: #fff5df; font-size: 12px;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.movepick-banner .mp-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: #ffd479; flex: none;
+  box-shadow: 0 0 0 3px rgba(255, 212, 121, 0.22); animation: mpPulse 1.2s ease-in-out infinite;
+}
+@keyframes mpPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+.mp-text-wrap { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.movepick-banner .mp-text { font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+.movepick-banner .mp-sub { font-size: 10px; color: rgba(255, 245, 223, 0.68); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.movepick-banner button {
+  flex: none; height: 30px; padding: 0 13px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.08);
+  color: #fff; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.movepick-banner button:hover { background: rgba(255, 255, 255, 0.16); }
+.movepick-banner button:focus-visible { outline: 1px solid #ffd479; outline-offset: 2px; }
+
+.movepick-bar {
+  position: absolute; left: 50%; bottom: 116px; transform: translateX(-50%); z-index: 8;
+  width: min(520px, calc(100vw - 24px)); padding: 10px 12px 11px;
+  display: flex; flex-direction: column; gap: 3px;
+  background: rgba(10, 16, 29, 0.95); border: 1px solid rgba(255, 212, 121, 0.62); border-radius: 12px;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.58); color: var(--ink);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  animation: cardIn 0.16s ease-out;
+}
+.movepick-bar .mp-head { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 700; letter-spacing: 0.04em; color: #ffe7b5; font-variant-numeric: tabular-nums; }
+.movepick-bar .mp-head em { font-style: normal; font-size: 9.5px; font-weight: 600; letter-spacing: 0.12em; color: rgba(255, 231, 181, 0.62); }
+.movepick-bar .mp-names { font-size: 11px; color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.movepick-bar .mp-detail { font-size: 11.5px; min-height: 16px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.movepick-bar .mp-detail.ok { color: var(--ok); }
+.movepick-bar .mp-detail.err { color: var(--danger); }
+.movepick-bar .mp-actions { display: flex; gap: 6px; margin-top: 4px; }
+.movepick-bar button {
+  height: 36px; border-radius: 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.03em; cursor: pointer;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); color: var(--ink);
+}
+.movepick-bar button.mp-go { flex: 1; border: 0; background: #ffd479; color: #241a02; }
+.movepick-bar button.mp-go:hover { filter: brightness(1.06); }
+.movepick-bar button.mp-go:disabled { opacity: 0.36; cursor: default; filter: none; }
+.movepick-bar button.mp-ghost { flex: none; padding: 0 12px; }
+.movepick-bar button.mp-ghost:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.1); }
+
+/* [군사] 탭: 검색 · 빠른 대상 칩 · 전체 선택/해제 · 지도에서 고르기 */
+.mil-search-row { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+.mil-search-row .mil-search {
+  flex: 1; min-width: 0; height: 34px; padding: 0 10px; font-size: 12.5px;
+  -webkit-appearance: none; appearance: none; outline: none;
+}
+.mil-search-row .mil-search:focus { border-color: rgba(143, 192, 255, 0.65); }
+.mil-search::placeholder { color: var(--ink-faint); }
+.mil-quick { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 7px; }
+.mil-quick:empty { display: none; }
+.mq-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.mq-label { font-size: 10px; letter-spacing: 0.05em; color: var(--ink-faint); white-space: nowrap; }
+.mq-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.mq-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border-radius: 7px;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04); color: var(--ink);
+  font-family: var(--font); font-size: 11px; font-weight: 600; cursor: pointer; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.mq-chip span { font-weight: 400; color: var(--ink-dim); font-size: 10.5px; }
+.mq-chip:hover { border-color: var(--line-strong); background: rgba(143, 192, 255, 0.08); }
+.mq-chip.active { border-color: rgba(143, 192, 255, 0.72); background: rgba(143, 192, 255, 0.18); box-shadow: inset 0 -2px 0 var(--accent); }
+.mil-target-row { margin-top: 8px; }
+.mil-target-row select.mini-select { flex: 1; min-width: 0; }
+.mil-target-row .mini-btn { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+.mil-target-row .mini-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mil-unit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mil-sel-btns { display: inline-flex; gap: 5px; }
+.mini-btn.tiny { height: 26px; padding: 0 8px; font-size: 10.5px; letter-spacing: 0.02em; }
+.mil-search-row .mini-btn.tiny { height: 34px; padding: 0 10px; }
+
+@media (max-width: 720px) {
+  .movepick-banner { top: 124px; font-size: 11.5px; padding: 6px 7px 6px 11px; gap: 8px; }
+  .movepick-banner .mp-sub { max-width: 150px; }
+  .movepick-banner button { height: 34px; padding: 0 13px; }
+  .movepick-bar { left: 8px; right: 8px; width: auto; transform: none; bottom: 152px; padding: 9px 10px 10px; }
+  .movepick-bar button { height: 42px; font-size: 12.5px; }
+  .mil-search-row .mil-search { height: 40px; font-size: 13px; }
+  .mq-chip { height: 34px; padding: 0 9px; font-size: 11.5px; }
+  .mini-btn.tiny { height: 34px; padding: 0 10px; font-size: 11.5px; }
+  .mil-target-row .mini-btn { height: 40px; }
+}

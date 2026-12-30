@@ -77,6 +77,7 @@
       </div>
       <div class="info-actions" id="infoActions" hidden>
         <button id="btnApproach" data-testid="btn-approach" type="button">이 지점 확대</button>
+        <button id="btnMoveZone" data-testid="btn-move-zone" type="button" hidden>다른 구역으로 이동</button>
         <button id="btnGather" data-testid="btn-gather" type="button" hidden>이 자원 채집 지시</button>
         <button id="btnHome" class="ghost" data-testid="btn-home" type="button" hidden>내 기지로 이동</button>
         <button id="btnMoveBuilding" class="ghost" data-testid="btn-move-building" type="button" hidden>건물 위치 이동</button>
@@ -144,13 +145,33 @@
       <span id="placeText">원하는 땅을 탭해 배치</span>
       <button id="placeCancel" data-testid="place-cancel" type="button">취소</button>
     </div>
+
+    <!-- v2.5.0 — 지도에서 구역 탭 이동 (movePickMode) 상단 배너 · 하단 확인 바 -->
+    <div class="movepick-banner" id="movePickBanner" data-testid="movepick-banner" hidden>
+      <i class="mp-dot" aria-hidden="true"></i>
+      <span class="mp-text-wrap">
+        <span class="mp-text" id="movePickText" data-testid="movepick-text">이동할 구역 탭</span>
+        <span class="mp-sub" id="movePickSub" data-testid="movepick-sub"></span>
+      </span>
+      <button type="button" id="movePickCancel" data-testid="movepick-cancel" aria-label="이동 취소">취소</button>
+    </div>
+    <div class="movepick-bar" id="movePickBar" data-testid="movepick-bar" hidden>
+      <div class="mp-head" data-testid="movepick-route"><em>출발 → 목표</em><span id="movePickRouteText">—</span></div>
+      <div class="mp-names" id="movePickNames"></div>
+      <div class="mp-detail" id="movePickDetail" data-testid="movepick-detail"></div>
+      <div class="mp-actions">
+        <button type="button" class="mp-go" id="movePickGo" data-testid="movepick-go" disabled>이동 출발</button>
+        <button type="button" class="mp-ghost" id="movePickRepick" data-testid="movepick-repick">다시 고르기</button>
+        <button type="button" class="mp-ghost" id="movePickCancelBar" data-testid="movepick-cancel-bar">취소</button>
+      </div>
+    </div>
     <div class="sel-box" id="selBox" data-testid="sel-box" hidden></div>
     <div class="toast" id="toast" data-testid="toast" hidden></div>
 
     <!-- 입장 화면 (v2.4.1 — 새로 시작 / 로그인) -->
     <div class="join" id="joinOverlay" data-testid="join-overlay">
       <div class="join-box">
-        <p class="join-kicker">EARTH DOMINION · v2.4.1</p>
+        <p class="join-kicker">EARTH DOMINION · v2.5.0</p>
         <h2>지구를 점령하라</h2>
         <div class="join-tabs" role="tablist" aria-label="입장 방식">
           <button type="button" class="join-tab active" id="joinTabNew" data-testid="join-tab-new" role="tab" aria-selected="true">새로 시작</button>
@@ -209,7 +230,7 @@
           <button class="acct-ghost danger" id="acctLogoutBtn" data-testid="acct-logout-btn" type="button">로그아웃</button>
           <p class="acct-err" id="acctDoneErr" data-testid="acct-done-err"></p>
         </div>
-        <p class="acct-foot">EARTH DOMINION v2.4.1</p>
+        <p class="acct-foot">EARTH DOMINION v2.5.0</p>
       </div>
     </div>
 
