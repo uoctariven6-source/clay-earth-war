@@ -516,6 +516,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     camera.updateProjectionMatrix();
     controls.maxDistance = fitDistance() * 1.4;
   }
+
   resize();
   camera.position.copy(latLngToVec3(HOME_LAT, HOME_LON, fitDistance()));
   controls.target.set(0, 0, 0);
@@ -779,6 +780,263 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     }
   }
 
+  // =====================================================================
+  // v2.6.0 — 3D 장거리 미사일: 아크 궤적 · 연기 꼬리 · 로켓 · 착탄 폭발
+  //   updateMissiles(missiles, serverNowMs, timeScale) 로 상태를 넣으면
+  //   매 프레임 update() 안에서 animateMissiles() 가 비행·폭발을 그린다.
+  // =====================================================================
+  const missileGroup = new THREE.Group(); scene.add(missileGroup);
+  const missileState = { list: [], sig: '', serverNowMs: 0, recvPerf: 0, ts: 1 };
+  const missileActive = new Map();  // id -> { m, arc, rocket, tubeGroup }
+  const missileImpacts = new Map(); // id -> { group, fire, core, ring, ring2, startAge }
+  const impactShown = new Set();
+
+  const TRAIL_MAX = 320;
+  const trailGeo = new THREE.BufferGeometry();
+  const trailPos = new Float32Array(TRAIL_MAX * 3), trailSize = new Float32Array(TRAIL_MAX), trailAlpha = new Float32Array(TRAIL_MAX), trailCol = new Float32Array(TRAIL_MAX * 3);
+  trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+  trailGeo.setAttribute('aSize', new THREE.BufferAttribute(trailSize, 1));
+  trailGeo.setAttribute('aAlpha', new THREE.BufferAttribute(trailAlpha, 1));
+  trailGeo.setAttribute('aColor', new THREE.BufferAttribute(trailCol, 3));
+  trailGeo.setDrawRange(0, 0);
+  const trailMat = new THREE.ShaderMaterial({
+    uniforms: { uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) }, uScale: { value: 1226 } },
+    vertexShader: /* glsl */`
+      attribute float aSize; attribute float aAlpha; attribute vec3 aColor;
+      uniform float uPixelRatio; uniform float uScale;
+      varying float vA; varying vec3 vC;
+      void main() {
+        vA = aAlpha; vC = aColor;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = aSize * uScale * uPixelRatio / max(0.6, -mv.z);
+      }`,
+    fragmentShader: /* glsl */`
+      varying float vA; varying vec3 vC;
+      void main() {
+        vec2 p = gl_PointCoord - 0.5; float r = length(p);
+        float f = smoothstep(0.5, 0.05, r);
+        gl_FragColor = vec4(vC, f * vA);
+      }`,
+    transparent: true, depthWrite: false, toneMapped: false
+  });
+  const trailPoints = new THREE.Points(trailGeo, trailMat);
+  trailPoints.frustumCulled = false; trailPoints.renderOrder = 6;
+  missileGroup.add(trailPoints);
+
+  function missileArc(fromLat, fromLng, toLat, toLng) {
+    const a = latLngToVec3(fromLat, fromLng, 1).normalize();
+    const b = latLngToVec3(toLat, toLng, 1).normalize();
+    const omega = Math.acos(Math.max(-1, Math.min(1, a.dot(b))));
+    const peak = 0.13 + 0.62 * (omega / Math.PI);
+    // 지형 최고 높이(meshRadius 최대 1.09)보다 항상 위를 지나도록 고정 기준 반지름 사용
+    const baseR = 1.10;
+    const point = (t, out) => {
+      const tt = Math.max(0, Math.min(1, t));
+      let dir;
+      if (omega < 1e-4) dir = a.clone();
+      else {
+        const s = Math.sin(omega);
+        const ka = Math.sin((1 - tt) * omega) / s, kb = Math.sin(tt * omega) / s;
+        dir = a.clone().multiplyScalar(ka).add(b.clone().multiplyScalar(kb)).normalize();
+      }
+      const r = baseR + Math.sin(Math.PI * tt) * peak;
+      return (out || new THREE.Vector3()).copy(dir).multiplyScalar(r);
+    };
+    const pts = [];
+    const N = 44;
+    for (let i = 0; i <= N; i++) pts.push(point(i / N));
+    return { point, pts, omega, peak, baseR };
+  }
+
+  function makeRocketMesh() {
+    const g = new THREE.Group();
+    const matBody = new THREE.MeshStandardMaterial({ color: 0xf0ede6, roughness: 0.7, metalness: 0.05, normalMap: clayNormal, normalScale: new THREE.Vector2(0.3, 0.3) });
+    const matRed = new THREE.MeshStandardMaterial({ color: 0xc8372a, roughness: 0.75, metalness: 0.05 });
+    const matDark = new THREE.MeshStandardMaterial({ color: 0x4b5560, roughness: 0.8 });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.019, 0.085, 12), matBody); g.add(body);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.0175, 0.0175, 0.014, 12), matRed); band.position.y = 0.016; g.add(band);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.0165, 0.04, 12), matRed); nose.position.y = 0.062; g.add(nose);
+    for (let i = 0; i < 4; i++) {
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.03, 0.026), matDark);
+      const a = i * Math.PI / 2 + Math.PI / 4;
+      fin.position.set(Math.cos(a) * 0.022, -0.038, Math.sin(a) * 0.022); fin.rotation.y = -a;
+      g.add(fin);
+    }
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.085, 10), new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    flame.position.y = -0.095; flame.rotation.x = Math.PI; flame.name = 'flame';
+    g.add(flame);
+    return g;
+  }
+
+  function disposeMissileObj(obj) {
+    if (!obj) return;
+    obj.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material && o.material.dispose) o.material.dispose(); });
+    missileGroup.remove(obj);
+  }
+
+  function addFlyingMissile(m) {
+    if (m.fromLat == null || m.toLat == null) return;
+    const arc = missileArc(m.fromLat, m.fromLng, m.toLat, m.toLng);
+    const curve = new THREE.CatmullRomCurve3(arc.pts);
+    const tubeGroup = new THREE.Group();
+    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 56, 0.0085, 6, false), new THREE.MeshBasicMaterial({ color: 0xfff4cf, transparent: true, opacity: 0.98, depthWrite: false, toneMapped: false }));
+    const glow = new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 0.022, 5, false), new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    tube.renderOrder = 5; glow.renderOrder = 4;
+    tubeGroup.add(glow, tube);
+    missileGroup.add(tubeGroup);
+    const rocket = makeRocketMesh(); rocket.scale.setScalar(1.35); rocket.visible = false; missileGroup.add(rocket);
+    missileActive.set(m.id, { m, arc, rocket, tubeGroup });
+  }
+
+  function addImpact(m) {
+    const dir = latLngToVec3(m.toLat, m.toLng, 1).normalize();
+    // 지형 최고 높이(1.09) 위에 폭발을 배치한다 (산악·고원에서 지형에 묻히지 않도록)
+    const surfR = 1.095;
+    const pos = dir.clone().multiplyScalar(surfR + 0.012);
+    const g = new THREE.Group(); g.position.copy(pos);
+    // 로컬 +Z = 표면 법선(지구 바깥). 로컬 +Y 는 표면 접선 방향
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
+    const fire = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 2), new THREE.MeshBasicMaterial({ color: 0xff7a1e, transparent: true, opacity: 0.98, depthWrite: false, toneMapped: false }));
+    const core = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xfff3c4, transparent: true, opacity: 1, depthWrite: false, toneMapped: false }));
+    // 위로 솟는 화염 기둥(법선 방향 = 로컬 +Z)
+    const plume = new THREE.Mesh(new THREE.ConeGeometry(0.62, 1.0, 14, 1, true), new THREE.MeshBasicMaterial({ color: 0xffa63a, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    plume.rotation.x = Math.PI / 2; plume.position.z = 0.45;
+    // 지표면 충격파 고리 (법선에 수직 = XY 평면)
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.58, 1.0, 48), new THREE.MeshBasicMaterial({ color: 0xffe08a, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+    ring.position.z = 0.004;
+    const ring2 = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 48), new THREE.MeshBasicMaterial({ color: 0xff5a3c, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }));
+    ring2.position.z = 0.008;
+    g.add(fire, core, plume, ring, ring2);
+    g.renderOrder = 7;
+    missileGroup.add(g);
+    const age0 = ((missileState.serverNowMs - m.impactTs) / 1000) + ((performance.now() - missileState.recvPerf) / 1000);
+    missileImpacts.set(m.id, { group: g, fire, core, plume, ring, ring2, age0, dir, surfR });
+    impactShown.add(m.id);
+  }
+
+  function updateMissiles(list, serverNowMs, timeScale) {
+    if (missileFxPaused) return; // 캡처용 고정 중에는 상태 동기화도 멈춘다
+    const arr = Array.isArray(list) ? list : [];
+    const sig = arr.map((m) => `${m.id}:${m.status}:${m.impactTs || 0}`).join('|');
+    if (sig === missileState.sig && missileState.recvPerf) return;
+    const prevSig = missileState.sig;
+    missileState.list = arr;
+    missileState.sig = sig;
+    missileState.serverNowMs = Number.isFinite(serverNowMs) ? serverNowMs : Date.now();
+    missileState.recvPerf = performance.now();
+    missileState.ts = Number.isFinite(timeScale) && timeScale > 0 ? timeScale : 1;
+    // 비행 중 목록 동기화
+    const flying = new Set(arr.filter((m) => m.status === 'flying').map((m) => m.id));
+    for (const [id, a] of [...missileActive]) {
+      if (!flying.has(id)) { disposeMissileObj(a.tubeGroup); disposeMissileObj(a.rocket); missileActive.delete(id); }
+    }
+    for (const m of arr) {
+      if (m.status !== 'flying') continue;
+      const cur = missileActive.get(m.id);
+      if (cur) cur.m = m; else addFlyingMissile(m);
+    }
+    // 사라진 착탄 기록 정리
+    const liveIds = new Set(arr.map((m) => m.id));
+    for (const id of [...impactShown]) if (!liveIds.has(id)) impactShown.delete(id);
+    for (const [id, imp] of [...missileImpacts]) {
+      if (!liveIds.has(id)) { disposeMissileObj(imp.group); missileImpacts.delete(id); }
+    }
+  }
+
+  let missileFxPaused = false; // 자동화 캡처용: 폭발/비행을 한 프레임 상태로 얼려 둔다
+  function setMissileFxPaused(v) { missileFxPaused = !!v; }
+
+  function animateMissiles() {
+    if (!missileState.recvPerf) { trailGeo.setDrawRange(0, 0); return; }
+    if (missileFxPaused) return;
+    const nowPerf = performance.now();
+    trailMat.uniforms.uScale.value = (canvas.clientHeight || window.innerHeight) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    const realAge = (nowPerf - missileState.recvPerf) / 1000;
+    const ts = missileState.ts;
+    let tp = 0;
+    for (const [id, a] of missileActive) {
+      const m = a.m;
+      const total = Math.max(0.01, Number(m.total) || 8);
+      const remainNow = Number(m.remain) - realAge * ts;
+      const p = Math.max(0, Math.min(1, 1 - remainNow / total));
+      const pos = a.arc.point(p);
+      const p2 = a.arc.point(Math.min(1, p + 0.012));
+      const back = a.arc.point(Math.max(0, p - 0.012));
+      const tan = p2.clone().sub(back);
+      if (tan.lengthSq() < 1e-12) tan.copy(pos); // 극단값 보호
+      tan.normalize();
+      a.rocket.visible = p < 0.995;
+      a.rocket.position.copy(pos);
+      a.rocket.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tan);
+      const flame = a.rocket.getObjectByName('flame');
+      if (flame) { const s = 0.85 + 0.3 * Math.sin(nowPerf / 45); flame.scale.set(1, s, 1); }
+      // 연기 꼬리 (로켓 뒤쪽으로 점점 옅어지며 퍼지는 흰/주황 점)
+      const TRAIL_N = 22;
+      for (let i = 0; i < TRAIL_N && tp < TRAIL_MAX; i++) {
+        const pp = p - i * 0.014;
+        if (pp <= 0.002) break;
+        const q = a.arc.point(pp);
+        const k = i / TRAIL_N;
+        trailPos[tp * 3] = q.x; trailPos[tp * 3 + 1] = q.y; trailPos[tp * 3 + 2] = q.z;
+        trailSize[tp] = 0.036 + 0.12 * Math.pow(k, 0.8);
+        trailAlpha[tp] = 0.92 * Math.pow(1 - k, 1.25);
+        trailCol[tp * 3] = 1.0; trailCol[tp * 3 + 1] = 0.90 - 0.42 * k; trailCol[tp * 3 + 2] = 0.72 - 0.50 * k;
+        tp++;
+      }
+    }
+    trailGeo.setDrawRange(0, tp);
+    if (tp > 0) {
+      trailGeo.attributes.position.needsUpdate = true;
+      trailGeo.attributes.aSize.needsUpdate = true;
+      trailGeo.attributes.aAlpha.needsUpdate = true;
+      trailGeo.attributes.aColor.needsUpdate = true;
+    }
+    // 착탄 폭발: 버섯 불덩이 + 충격파 고리 (약 4초간 확장 후 소멸)
+    for (const m of missileState.list) {
+      if (m.status !== 'done' || !m.impactTs || m.toLat == null) continue;
+      if (impactShown.has(m.id) && !missileImpacts.has(m.id)) continue; // 이미 끝난 폭발
+      const age = (missileState.serverNowMs - m.impactTs) / 1000 + realAge;
+      if (age < -0.15) continue;
+      if (!missileImpacts.has(m.id)) {
+        if (age > 8.2) continue;
+        addImpact(m);
+      }
+      const imp = missileImpacts.get(m.id);
+      const k = Math.max(0, Math.min(1, age / 8.0));
+      const eo = 1 - Math.pow(1 - k, 2.6);
+      const fade = Math.pow(1 - k, 1.25);
+      // k 0~0.62: 뜨거운 불덩이 유지 → 이후 빠르게 식으며 소멸
+      const hold = Math.max(0, Math.min(1, (1 - k) / 0.38));
+      const fs = 0.03 + 0.14 * eo;               // 최대 반지름 ≈ 0.17 (지구본 반경 1 대비 뚜렷한 폭발)
+      imp.fire.scale.setScalar(fs);
+      imp.fire.material.opacity = 0.99 * hold;
+      imp.fire.material.color.setRGB(1, 0.36 + 0.55 * Math.pow(1 - k, 1.2), 0.05 + 0.5 * Math.pow(1 - k, 2.5));
+      imp.core.scale.setScalar(fs * 0.55 * Math.max(0.05, 1 - 0.9 * k));
+      imp.core.material.opacity = Math.max(0, 0.98 * Math.min(1, (1 - k) / 0.3));
+      // 화염 기둥: 밑면 반지름 0.62·높이 1 기본 지오메트리를 실제 크기(반지름 ~0.03, 높이 ~0.06→0.19)로 축소
+      const pRad = 0.035 + 0.05 * eo, pHei = 0.08 + 0.2 * eo;
+      imp.plume.scale.set(pRad / 0.62, pHei, pRad / 0.62);
+      imp.plume.position.z = pHei * 0.45;
+      imp.plume.material.opacity = 0.95 * hold;
+      const rs = 0.04 + 0.27 * eo;
+      imp.ring.scale.setScalar(rs);
+      imp.ring.material.opacity = 0.98 * Math.min(1, (1 - k) / 0.42);
+      imp.ring2.scale.setScalar(rs * 0.62);
+      imp.ring2.material.opacity = 0.95 * Math.max(0, Math.min(1, (1 - k * 1.25) / 0.4));
+      // 불덩이는 지표면 위로 솟구친다
+      imp.group.position.copy(imp.dir).multiplyScalar(imp.surfR + 0.012 + 0.05 * eo);
+      if (age > 8.0) {
+        disposeMissileObj(imp.group);
+        missileImpacts.delete(m.id);
+      }
+    }
+  }
+
+  function missileDebug() {
+    return { active: missileActive.size, impacts: missileImpacts.size, trail: trailGeo.drawRange.count, state: missileState.list.map((m) => ({ id: m.id, status: m.status, remain: m.remain, total: m.total })) };
+  }
+
   function setFlags(flags) {
     for (let i = flagGroup.children.length - 1; i >= 0; i--) {
       const ch = flagGroup.children[i];
@@ -865,6 +1123,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
       poseStickman(m.mesh, { walk: 1, phase: m.phase, t: time, seed: m.seed });
     }
     updateAirplanes(planes, dt, time);
+    animateMissiles();
     if (selectedMan) {
       const r = meshRadius(selectedMan.lat, selectedMan.lng) + 0.001;
       selRing.position.copy(selectedMan.dir).multiplyScalar(r);
@@ -889,7 +1148,8 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
       trees: trees.count, planes: planes.length, flags: flagGroup.children.length,
       men: men.map((m) => ({ id: m.id, name: m.name, color: m.color.ko, hex: m.hex, lat: m.lat, lng: m.lng, city: m.city, isPlayer: m.isPlayer })),
       selectedMan: selectedMan ? selectedMan.id : null,
-      movingUnits: movingMap.size
+      movingUnits: movingMap.size,
+      missileFx: missileDebug()
     };
   }
 
@@ -897,7 +1157,7 @@ export async function createGlobeWorld(renderer, { quality, onProgress } = {}) {
     kind: 'globe', quality: q, scene, camera, controls, globe, men, trees, marker, selRing, sampler,
     textures: { imgs, loaded },
     fitDistance, step1Distance, setView, cancelTween, update, pick, setMarker, selectMan, clearSelection,
-    drawOwnership, setFlags, setMovingUnits, setResourceMarkers, screenOf, getState, resize,
+    drawOwnership, setFlags, setMovingUnits, setResourceMarkers, screenOf, getState, resize, updateMissiles, missileDebug, setMissileFxPaused,
     applyState(state) { setPlayers(state); setPlanes(state); },
     get planes() { return planes; },
     get zone() { return zone; },

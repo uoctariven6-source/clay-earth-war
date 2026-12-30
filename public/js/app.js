@@ -1,4 +1,4 @@
-// EARTH DOMINION v2.5.1 — 클라이언트 오케스트레이터
+// EARTH DOMINION v2.6.0 — 클라이언트 오케스트레이터
 // 4단계 독립 고화질 씬(지구본 → 1차 → 2차 지역 월드 → 3차 미니어처 월드) + 더블 탭 쑥 들어가기 + 축소하기
 // + 초기화된 월드(실제 플레이어만) + 왕복 채집(이동→채집→운반→납품) + 느린 건설/제작 대기열
 import * as THREE from 'three';
@@ -131,6 +131,7 @@ let ghostAcc = 0;
 let resFilter = null;          // v2.4.0 — 자원 찾기 필터 (null | resource key)
 let resFinderOpen = false;
 let movePickMode = null;       // v2.5.0 — 지도에서 구역 탭 이동 모드 { unitIds, from, dest, route, error, loading, kind, seq, sending }
+let missilePickMode = null;    // v2.6.0 — 미사일 목표 구역 고르기 모드 { baseCode, dest, item, sending }
 const FILTER_RES_ORDER = ['coal', 'gold', 'copper', 'oil', 'rare', 'iron', 'stone', 'wood', 'food'];
 
 // UI state
@@ -320,7 +321,8 @@ function drawGlobeOwnership() {
     if (resFilter && resources.includes(resFilter)) matches.push({ lat: t.lat, lng: t.lng, hot: !!t.mine });
   }
   // v2.2.0 국경 = 플레이어 영향력 외곽선 + v2.4.0 자원 필터 강조(일치 구역 색 채움·밝은 테두리·핀)
-  globe.drawOwnership(zones, ownerAtLatLng, resFilter ? { res: resFilter, hex: RES_COLOR[resFilter] || '#ffffff' } : null, movePickMode && movePickMode.dest ? { code: movePickMode.dest, hex: '#ffd479' } : null);
+  const pickHi = missilePickMode && missilePickMode.dest ? { code: missilePickMode.dest, hex: '#ff5a3c' } : (movePickMode && movePickMode.dest ? { code: movePickMode.dest, hex: '#ffd479' } : null);
+  globe.drawOwnership(zones, ownerAtLatLng, resFilter ? { res: resFilter, hex: RES_COLOR[resFilter] || '#ffffff' } : null, pickHi);
   globe.setFlags(flags);
   globe.setResourceMarkers(matches, resFilter ? (RES_COLOR[resFilter] || '#ffffff') : null);
 }
@@ -594,13 +596,14 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.5.1 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.6.0 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
   target = clamp(target | 0, 0, 3);
   // v2.5.0 — 이동 구역 고르기 중에는 전체(0)·1차·2차 지도만 오간다 (3차 단일 구역 초근접은 막음)
   if (movePickMode && target >= 3) { showToast('이동할 구역은 전체 지구·1차·2차 지도에서 탭해 주세요.', '', 2000); return false; }
+  if (missilePickMode && target >= 3) { showToast('미사일 목표는 전체 지구·1차·2차 지도에서 탭해 주세요.', '', 2000); return false; }
   if (target === stage && !opts.force && !opts.reanchor && !(target === 0 && opts.home)) return true;
   if (opts.via === 'double-tap' && target <= stage) return false;
   if (target > 0 && !token) { showToast('먼저 닉네임으로 입장하세요.', 'err'); $('#joinOverlay').hidden = false; return false; }
@@ -756,7 +759,7 @@ function clearPendingTap() { if (singleTimer) { clearTimeout(singleTimer); singl
 function handleTap(x, y) {
   if (busy) return;
   // v2.5.0 — 이동 구역 고르기 중에는 더블 탭(확대) 대기 없이 즉시 구역을 고른다
-  if (movePickMode) { clearPendingTap(); lastTap = null; handleSingleTap(x, y); return; }
+  if (movePickMode || missilePickMode) { clearPendingTap(); lastTap = null; handleSingleTap(x, y); return; }
   const now = performance.now();
   // 느린 프레임(모바일)에서도 두 번째 탭을 놓치지 않도록 0.9초 창
   const isDouble = lastTap && (now - lastTap.t) < 900 && Math.hypot(x - lastTap.x, y - lastTap.y) < 60;
@@ -770,7 +773,7 @@ function handleTap(x, y) {
 
 function handleDoubleTap(x, y) {
   if (busy || !token) return;
-  if (movePickMode) return;
+  if (movePickMode || missilePickMode) return;
   if (stage === 0 || stage === 1) {
     const hit = globe.pick(x, y);
     if (!hit) return;
@@ -792,6 +795,7 @@ function handleDoubleTap(x, y) {
 }
 
 function handleSingleTap(x, y) {
+  if (missilePickMode) { handleMissilePickTap(x, y); return; }
   if (movePickMode) { handleMovePickTap(x, y); return; }
   if (stage <= 1) {
     const hit = globe.pick(x, y);
@@ -1467,6 +1471,177 @@ function setupMovePickUi() {
 }
 
 // ===========================================================================
+// v2.6.0 — 3D 장거리 미사일 발사 (missilePickMode)
+//  HUD [미사일 발사] · [군사] 탭 → 상단 배너 + 지구본 목표 구역 탭(빨간 강조) → 사거리·비행시간 → 발사!
+// ===========================================================================
+function missileDefs() { return (meta && meta.missiles) || []; }
+function missileDef(id) { return missileDefs().find((m) => m.id === id) || null; }
+function missileInv() { const inv = (gameState && gameState.me && gameState.me.inventory) || {}; return { short_missile: inv.short_missile || 0, long_missile: inv.long_missile || 0 }; }
+function missileBaseZones() {
+  if (!gameState) return [];
+  return gameState.territories.filter((t) => t.mine && (t.buildings || []).some((b) => b.type === 'missile_base' && b.status === 'done'));
+}
+function updateMissilePickHighlight() {
+  const mp = missilePickMode;
+  const dest = mp && mp.dest && gameState ? gameState.territories.find((t) => t.code === mp.dest) : null;
+  if (globe) globe.setMarker(dest ? dest.lat : null, dest ? dest.lng : null);
+  drawGlobeOwnership();
+}
+function missilePickState() {
+  const mp = missilePickMode;
+  if (!mp || !gameState) return null;
+  const fromT = gameState.territories.find((t) => t.code === mp.baseCode) || null;
+  const toT = mp.dest ? (gameState.territories.find((t) => t.code === mp.dest) || null) : null;
+  const def = missileDef(mp.item);
+  const inv = missileInv();
+  const dist = fromT && toT ? distKm(fromT.lat, fromT.lng, toT.lat, toT.lng) : null;
+  let error = '';
+  if (toT) {
+    if (toT.mine) error = '내 구역에는 발사할 수 없습니다';
+    else if (toT.owner && toT.owner.protected) error = '상대가 초보자 보호 중이라 발사할 수 없습니다';
+    else if (!(inv[mp.item] > 0)) error = `보유한 ${def ? def.ko : '미사일'}가 없습니다 — [생산] 탭에서 제작하세요`;
+    else if (def && dist != null && dist > def.rangeKm) {
+      const alt = missileDef(mp.item === 'long_missile' ? 'short_missile' : 'long_missile');
+      error = mp.item === 'short_missile'
+        ? (alt && inv[alt.id] > 0 ? '단거리 미사일 사거리 초과 — 장거리 미사일로 전환하세요' : '단거리 미사일 사거리 초과 — 장거리 미사일을 사용하세요')
+        : `${def.ko} 사거리 초과 — 최대 ${def.rangeKm.toLocaleString('ko-KR')}km`;
+    }
+  }
+  const canFire = !!(toT && !error && def && !mp.sending);
+  return { fromT, toT, def, inv, dist, error, canFire, flightSec: def ? def.speedSec : null };
+}
+function renderMissilePickUi() {
+  const banner = $('#missileBanner'), bar = $('#missileBar');
+  if (!banner || !bar) return;
+  if (!missilePickMode) { banner.hidden = true; bar.hidden = true; return; }
+  const mp = missilePickMode;
+  const inv = missileInv();
+  const s = missilePickState();
+  banner.hidden = false;
+  $('#missileBannerText').textContent = '미사일 목표 구역 탭 (단거리/장거리 선택)';
+  $('#missileBannerSub').textContent = `발사 기지 ${mp.baseCode} · 보유 단거리 ${inv.short_missile}발 · 장거리 ${inv.long_missile}발`;
+  if (!mp.dest) { bar.hidden = true; return; }
+  bar.hidden = false;
+  $('#missileTargetText').textContent = s.toT ? `${s.toT.name} (${s.toT.code})` : mp.dest;
+  const typesEl = $('#missileTypes');
+  if (typesEl) {
+    typesEl.innerHTML = missileDefs().map((d) => {
+      const own = inv[d.id] || 0;
+      return `<button type="button" class="ms-type${d.id === mp.item ? ' active' : ''}" data-ms-item="${d.id}" data-testid="missile-type-${d.id}" ${own > 0 ? '' : 'disabled'}><b>${d.ko} ×${own}</b><span>${d.rangeKm.toLocaleString('ko-KR')}km · 위력 ${d.dmg} · ${d.speedSec}초</span></button>`;
+    }).join('');
+  }
+  const detail = $('#missileDetail');
+  detail.classList.remove('ok', 'err');
+  if (s.error) { detail.textContent = s.error; detail.classList.add('err'); }
+  else if (s.def && s.dist != null && s.toT) {
+    detail.textContent = `거리 ${Math.round(s.dist).toLocaleString('ko-KR')}km / 사거리 ${s.def.rangeKm.toLocaleString('ko-KR')}km · ${s.toT.owner ? (s.toT.owner.nickname + ' 구역') : '빈 구역'} · 예상 비행 ${s.flightSec}초`;
+    detail.classList.add('ok');
+  } else detail.textContent = '';
+  const go = $('#missileGo');
+  if (go) { go.disabled = !s.canFire; go.textContent = s.def ? `${s.def.ko} 발사!` : '발사!'; }
+}
+async function startMissilePick() {
+  if (!gameState || !token) { showToast('먼저 닉네임으로 입장하세요.', 'err', 2200); return false; }
+  if (busy) { showToast('화면 전환 중입니다. 잠시 후 다시 시도해 주세요.', '', 1800); return false; }
+  const inv = missileInv();
+  const total = inv.short_missile + inv.long_missile;
+  if (!total) { showToast('보유한 미사일이 없습니다 — [생산] → 미사일에서 제작하세요.', 'err', 2800); return false; }
+  const bases = missileBaseZones();
+  if (!bases.length) { showToast('완공된 미사일 기지가 필요합니다 — [건물] → 고급 T3에서 건설하세요.', 'err', 3000); return false; }
+  if (placeMode) exitPlacement();
+  if (missilePickMode) exitMissilePick();
+  closeSheetSoft();
+  clearSelection();
+  clearPendingTap();
+  const item = inv.long_missile > 0 ? 'long_missile' : 'short_missile';
+  missilePickMode = { baseCode: bases[0].code, dest: null, item, sending: false };
+  resFinderOpen = false;
+  renderMissilePickUi();
+  updateMissilePickHighlight();
+  renderResFinder();
+  updateHud();
+  if (globe) globe.setAutoRotate(false);
+  if (stage === 3 || stage === 2) {
+    await goToStage(0, { via: 'button', tapPoint: centerPoint() });
+    if (missilePickMode) { renderMissilePickUi(); updateMissilePickHighlight(); }
+  }
+  showToast('지구본에서 목표 구역을 탭하세요 — 미사일 발사', '', 2400);
+  return true;
+}
+function exitMissilePick() {
+  if (!missilePickMode) return;
+  missilePickMode = null;
+  renderMissilePickUi();
+  updateMissilePickHighlight();
+  renderResFinder();
+  updateHud();
+}
+function setMissileItem(item) {
+  if (!missilePickMode || !missileDef(item)) return;
+  if (!(missileInv()[item] > 0)) { showToast('보유한 미사일이 없습니다.', 'err', 1800); return; }
+  missilePickMode.item = item;
+  renderMissilePickUi();
+}
+function pickMissileTarget(code) {
+  if (!missilePickMode || !gameState) return;
+  const t = gameState.territories.find((x) => x.code === code);
+  if (!t) return;
+  missilePickMode.dest = code;
+  renderMissilePickUi();
+  updateMissilePickHighlight();
+}
+async function confirmMissileLaunch() {
+  if (!missilePickMode) return;
+  const mp = missilePickMode;
+  const s = missilePickState();
+  if (!s || !s.canFire) return;
+  mp.sending = true;
+  renderMissilePickUi();
+  let r = null;
+  try { r = await apiPost('/api/ed/missile/launch', { item: mp.item, fromCode: mp.baseCode, toCode: mp.dest }); }
+  catch (_) { r = { ok: false, error: '발사 요청 실패 — 연결을 확인해 주세요.' }; }
+  mp.sending = false;
+  if (missilePickMode !== mp) return;
+  if (!r || !r.ok) {
+    showToast((r && r.error) || '발사 실패', 'err', 3200);
+    renderMissilePickUi();
+    return;
+  }
+  const destName = s.toT ? s.toT.name : mp.dest;
+  showToast(`🚀 ${s.def.ko} 발사! ${destName}까지 ${r.flightSec || s.flightSec}초`, 'ok', 3200);
+  exitMissilePick();
+  await refreshState();
+}
+function handleMissilePickTap(x, y) {
+  if (!missilePickMode || !gameState) return;
+  let lat = null, lng = null;
+  if (stage <= 1) {
+    if (!globe) return;
+    const hit = globe.pick(x, y);
+    if (!hit) return;
+    if (hit.type === 'man') { lat = hit.man.lat; lng = hit.man.lng; } else { lat = hit.lat; lng = hit.lng; }
+  } else if (stage === 2 && regionWorld) {
+    const hit = regionWorld.pick(x, y);
+    if (!hit) return;
+    lat = hit.lat; lng = hit.lng;
+  } else { showToast('전체 지구·1차·2차 지도에서 구역을 탭해 주세요.', '', 2000); return; }
+  const code = territoryCodeAt(lat, lng);
+  const t = code && gameState.territories.find((z) => z.code === code);
+  if (!t) { showToast('바다가 아닌 육지 구역을 탭해 주세요.', '', 1800); return; }
+  pickMissileTarget(t.code);
+}
+function setupMissilePickUi() {
+  const btn = $('#missileBtn');
+  if (btn) btn.addEventListener('click', () => { startMissilePick(); });
+  const cancel = () => { if (!missilePickMode) return; exitMissilePick(); showToast('미사일 발사를 취소했습니다.', '', 1400); };
+  const c1 = $('#missileCancel'); if (c1) c1.addEventListener('click', cancel);
+  const c2 = $('#missileCancelBar'); if (c2) c2.addEventListener('click', cancel);
+  const go = $('#missileGo'); if (go) go.addEventListener('click', () => { confirmMissileLaunch(); });
+  const rp = $('#missileRepick'); if (rp) rp.addEventListener('click', () => { if (!missilePickMode) return; missilePickMode.dest = null; renderMissilePickUi(); updateMissilePickHighlight(); });
+  const ty = $('#missileTypes'); if (ty) ty.addEventListener('click', (e) => { const b = e.target.closest('[data-ms-item]'); if (b) setMissileItem(b.dataset.msItem); });
+}
+
+// ===========================================================================
 // HUD
 // ===========================================================================
 function updateHud() {
@@ -1503,6 +1678,15 @@ function updateHud() {
   const sig = items + '|' + me.cap;
   if (sig !== ui.resSig) { ui.resSig = sig; bar.innerHTML = items + clock; }
   else { const c = bar.querySelector('.clock'); if (c) c.textContent = `🕒 ${kst} · 접속 ${Math.max(online, 1)}명`; }
+  // v2.6.0 — 미사일 발사 HUD 버튼: 미사일을 보유하면 표시 (보유 수 배지)
+  const mBtn = $('#missileBtn');
+  if (mBtn) {
+    const invM = me.inventory || {};
+    const nTot = (invM.short_missile || 0) + (invM.long_missile || 0);
+    const show = nTot > 0 && !movePickMode && !missilePickMode;
+    mBtn.hidden = !show;
+    if (show) $('#missileBtnLabel').innerHTML = `미사일 발사 <b data-testid="missile-btn-count">(${nTot})</b>`;
+  }
 }
 
 function syncStageUi() {
@@ -1515,7 +1699,7 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.5.1 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.6.0 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
     '한 손가락(좌클릭) 드론 이동 · 두 손가락(우클릭/Shift) 회전 · 핀치/휠 확대 · 연속 두 번 터치 → 2차',
@@ -1552,7 +1736,7 @@ function homeOrCameraRef() {
 function renderResFinder() {
   const root = $('#resFinder');
   if (!root) return;
-  root.hidden = !gameState || stage > 1 || !!movePickMode;
+  root.hidden = !gameState || stage > 1 || !!movePickMode || !!missilePickMode;
   const toggle = $('#rfToggle'), panel = $('#rfPanel');
   toggle.setAttribute('aria-expanded', resFinderOpen ? 'true' : 'false');
   panel.hidden = !resFinderOpen;
@@ -1757,6 +1941,7 @@ const TABS = [
 ];
 function openSheet(tab) {
   if (movePickMode) exitMovePick(); // v2.5.0 — 시트을 열면 지도 구역 고르기 모드는 종료
+  if (missilePickMode) exitMissilePick(); // v2.6.0 — 시트를 열면 미사일 목표 고르기 종료
   ui.sheetTab = tab;
   $('#sheet').hidden = false;
   for (const b of document.querySelectorAll('#menuTabs button')) b.classList.toggle('active', b.dataset.tab === tab);
@@ -1927,23 +2112,27 @@ function renderCraftTab() {
     const techOk = !item.tech || (tech[item.tech] || 0) > 0;
     const afford = canAffordMe(item.cost);
     const owned = inv[item.id] || 0;
-    const stats = item.cat === 'personal'
+    const stats = item.cat === 'missile'
+      ? `사거리 ${item.rangeKm.toLocaleString('ko-KR')}km · 위력 ${item.dmg} · 비행 ${item.speedSec}초`
+      : item.cat === 'personal'
       ? (item.slot === 'weapon' ? `공격 ${item.attack} · 사거리 ${item.range}` : `방어 +${item.defense}`)
       : (item.id === 'stickman' ? `기본 인간 · 유닛 한도 ${st.me.unitCap.used}/${st.me.unitCap.cap}` : `공격 ${item.attack} · 사거리 ${item.range} · 방어 ${item.defense} · 속도 ${item.speed}`);
     const lock = !reqOk ? `${reqBuilding ? reqBuilding.ko : item.req} 필요` : !techOk ? `${meta.research.find((r) => r.id === item.tech).ko} 연구 필요` : '';
     const btn = lock ? `<button class="mini-btn" disabled>${lock}</button>`
       : `<button class="mini-btn primary" data-act="craft" data-item="${item.id}" data-testid="craft-${item.id}" ${afford ? '' : 'disabled'}>제작 ${fmtSec(item.sec)}</button>`;
     return `<div class="item-card ${lock ? 'locked' : ''}" data-item="${item.id}">
-      <div class="item-head"><span class="item-name">${item.ko}${owned ? ` <span class="item-sub">보유 ${owned}</span>` : ''}</span><span class="tag">${stats}</span></div>
+      <div class="item-head"><span class="item-name">${item.ko}${owned ? ` <span class="item-sub">보유 ${owned}${item.cat === 'missile' ? '발' : ''}</span>` : ''}</span><span class="tag">${stats}</span></div>
       <div class="item-desc">${item.desc}${item.upkeep && Object.keys(item.upkeep).length ? ` · 유지비 ${costHtml(item.upkeep)}/분` : ''}</div>
       <div class="item-cost">${costChips(item.cost)}</div>
       <div class="item-actions">${btn}</div>
     </div>`;
   }
   const curCat = ui.sub.craft || 'personal';
-  html += subTabs('craft', [['personal', '개인'], ['ground', '지상'], ['naval', '해상'], ['air', '항공']]);
+  const craftCats = (meta.craftCats && meta.craftCats.length ? meta.craftCats : [{ id: 'personal', ko: '개인' }, { id: 'ground', ko: '지상' }, { id: 'naval', ko: '해상' }, { id: 'air', ko: '항공' }]).map((c) => [c.id, c.ko]);
+  if (!craftCats.some(([id]) => id === 'missile')) craftCats.push(['missile', '미사일']);
+  html += subTabs('craft', craftCats);
   if (curCat === 'personal') html += `<div class="grp-title">인간 훈련</div><div class="card-grid">${card(meta.stickman)}</div>`;
-  const groups = [['personal', '개인 장비 · 무기 13종 (무기 제작소 / 장비 제작소)'], ['ground', '지상 장비 6종'], ['naval', '해상 장비 5종 (항구)'], ['air', '항공 장비 4종 (공항)']];
+  const groups = [['personal', '개인 장비 · 무기 13종 (무기 제작소 / 장비 제작소)'], ['ground', '지상 장비 6종'], ['naval', '해상 장비 5종 (항구)'], ['air', '항공 장비 4종 (공항)'], ['missile', '미사일 2종 (미사일 기지 — 소모품 · 발사는 HUD [미사일 발사])']];
   for (const [cat, title] of groups) {
     if (cat !== curCat) continue;
     html += `<div class="grp-title">${title}</div><div class="card-grid">${meta.equipment.filter((e) => e.cat === cat).map((e) => card(e)).join('')}</div>`;
@@ -2071,7 +2260,13 @@ function renderMilitaryTab() {
   const { st, own, from, units, target, tt, q } = s;
   if (!own.length) return `<div class="empty">소유한 영토가 없습니다.</div>`;
   const moving = st.movements.filter((m) => m.status === 'moving');
-  let html = `<div class="mil-note" data-testid="protect-note">🛡️ 초보자 보호: 건물 2개를 완공하기 전까지 다른 플레이어의 공격·피격으로부터 보호됩니다. 내 구역으로의 이동·귀환은 보호 중에도 바로 가능합니다.</div>
+  const invM = st.me.inventory || {};
+  const mShort = invM.short_missile || 0, mLong = invM.long_missile || 0;
+  const hasBaseM = st.territories.some((t) => t.mine && (t.buildings || []).some((b) => b.type === 'missile_base' && b.status === 'done'));
+  const mBox = (mShort + mLong > 0 || hasBaseM)
+    ? `<div class="mil-missile-box" data-testid="mil-missile-box"><div class="mm-row"><span>보유 미사일 · <b>단거리 ${mShort}발 · 장거리 ${mLong}발</b></span><button type="button" class="mini-btn primary" data-act="mil-missile" data-testid="mil-missile" ${mShort + mLong > 0 && hasBaseM ? '' : 'disabled'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c3.2 2.3 4.6 6.1 4.6 10.1v3.2l2.4 2.7h-4.2L12 21.5l-2.8-3H5l2.4-2.7v-3.2C7.4 8.6 8.8 4.8 12 2.5z"/></svg>미사일 발사</button></div><div class="item-sub">${hasBaseM ? '지구본에서 목표 구역을 탭해 발사 — 3D 아크 궤적 비행 후 착탄 폭발' : '[건물] → 고급 T3 미사일 기지를 먼저 완공하세요'}</div></div>`
+    : '';
+  let html = `<div class="mil-note" data-testid="protect-note">🛡️ 초보자 보호: 건물 2개를 완공하기 전까지 다른 플레이어의 공격·피격으로부터 보호됩니다. 내 구역으로의 이동·귀환은 보호 중에도 바로 가능합니다.</div>${mBox}
   <div class="bar-line">
     <span class="item-sub">출발</span><select class="mini-select" data-act="mil-from" data-testid="mil-from">${own.map((t) => `<option value="${t.code}" ${t.code === from ? 'selected' : ''}>${t.name} (인간 ${t.units.filter((u) => u.mine).length})</option>`).join('')}</select>
   </div>
@@ -2110,7 +2305,7 @@ function renderMilitaryTab() {
       html += `<div class="list-row" data-movement="${m.id}"><div class="grow"><div class="name">${kindKo} ${m.fromName} → ${m.toName}</div><div class="sub">${routeKo} · 남은 시간 ${Math.ceil(m.remain)}초 · 유닛 ${(m.unit_ids || []).length}기</div></div><span class="tag warn">이동 중</span></div>`;
     }
   }
-  const logs = st.events.filter((e) => ['battle', 'claim', 'move'].includes(e.kind)).slice(0, 8);
+  const logs = st.events.filter((e) => ['battle', 'claim', 'move', 'missile'].includes(e.kind)).slice(0, 8);
   html += `<div class="grp-title">전투 · 영토 소식</div>`;
   html += logs.length ? logs.map((e) => `<div class="list-row"><div class="grow sub">${e.text}</div></div>`).join('') : `<div class="empty">아직 전투 기록이 없습니다.</div>`;
   return html;
@@ -2430,6 +2625,9 @@ $('#sheetBody').addEventListener('click', async (e) => {
     const ut = gameState.territories.find((x) => x.code === u.tcode);
     if (!ut || !ut.mine) { showToast('내 구역에 있는 유닛만 이동할 수 있습니다.', 'err', 2200); return; }
     await startMovePick([id]);
+  } else if (act === 'mil-missile') {
+    // v2.6.0 — [군사] 탭 [미사일 발사]: 지도(지구본)에서 목표 구역 탭 → 발사
+    await startMissilePick();
   } else if (act === 'mil-pick-map') {
     // v2.5.0 — [군사] 탭 [지도에서 고르기]: 체크된 유닛(없으면 안내)으로 지도 구역 고르기 모드 시작
     const fromSel = ui.milFrom || (ownTerritories()[0] && ownTerritories()[0].code);
@@ -2526,7 +2724,7 @@ for (const b of document.querySelectorAll('#menuTabs button')) {
   });
 }
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if (movePickMode) exitMovePick(); else if (ui.sheetTab) closeSheet(); else clearSelection(); }
+  if (e.key === 'Escape') { if (missilePickMode) exitMissilePick(); else if (movePickMode) exitMovePick(); else if (ui.sheetTab) closeSheet(); else clearSelection(); }
   else if (e.key === ' ') { e.preventDefault(); setAutoRotate(!isAutoRotate()); }
   else if (e.key >= '0' && e.key <= '3') goToStage(Number(e.key), { via: 'button' });
   else if (e.key === '-' || e.key === 'Backspace') { if (stage > 0) goToStage(stage - 1, { via: 'button' }); }
@@ -2601,6 +2799,7 @@ async function boot() {
     setupAccountUi();
     setupResFinder();
     setupMovePickUi();
+    setupMissilePickUi();
     syncStageUi();
     requestAnimationFrame(frame);
     window.__clay = makeTestApi();
@@ -2807,6 +3006,8 @@ function frame(now) {
   window.__clayFrames = frameCount;
   // v2.2.0 — 파견 부대 실시간 이동 위치 보간 → 현재 월드(지구본/2차/3차)에 걷는 모습·경로 표시
   if (w && w.setMovingUnits && frameCount % 2 === 0) { try { w.setMovingUnits(computeMovingUnits()); } catch (_) {} }
+  // v2.6.0 — 3D 미사일 아크·로켓·연기 꼬리·착탄 폭발 (지구본 단계에서 매 프레임 갱신)
+  if (globe && gameState && stage <= 1 && activeKind === 'globe') { try { globe.updateMissiles(gameState.missiles || [], gameState.nowMs, gameState.timeScale || 1); } catch (_) {} }
   if (stage >= 2 && frameCount % 5 === 0) updateStaminaUi();
   if (stage === 3 && frameCount % 15 === 0 && cardTarget && cardTarget.type === 'man') updateManStatusUi();
   if (stage >= 2) positionSyncTick(dt);
@@ -2867,7 +3068,7 @@ function computeMovingUnits() {
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.5.1',
+    version: '2.6.0',
     // v2.3.0 — E2E/자동화용 경량 상태(전체 상태 직렬화 없이 리센터링·오버레이만 확인)
     brief: () => ({
       stage, busy, world: activeKind, ctxLost: window.__ctxLost || 0, ctxRecovered: window.__ctxRecovered || 0,
@@ -2912,6 +3113,14 @@ function makeTestApi() {
     openSheet, closeSheet,
     // v2.5.0 — 지도 구역 탭 이동 자동화용
     startMovePick: (ids, opts) => startMovePick(ids, opts || {}),
+    // v2.6.0 — 미사일 발사 자동화용
+    startMissilePick: () => startMissilePick(),
+    pickMissileTarget: (code) => pickMissileTarget(code),
+    setMissileItem: (item) => setMissileItem(item),
+    confirmMissileLaunch: () => confirmMissileLaunch(),
+    exitMissilePick: () => exitMissilePick(),
+    missileDebug: () => (globe && globe.missileDebug ? globe.missileDebug() : null),
+    pauseMissileFx: (v = true) => { try { if (globe && globe.setMissileFxPaused) globe.setMissileFxPaused(v); } catch (_) {} },
     pickMoveDest: (code) => pickMoveDestination(code),
     confirmMovePick: () => confirmMovePick(),
     exitMovePick: () => exitMovePick(),
@@ -2931,7 +3140,7 @@ function makeTestApi() {
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.5.1', stage, world: activeKind, busy, joined, quality,
+        version: '2.6.0', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {
@@ -2953,6 +3162,9 @@ function makeTestApi() {
           detail: ($('#movePickDetail') || {}).textContent || '', goLabel: ($('#movePickGo') || {}).textContent || '', goDisabled: $('#movePickGo') ? !!$('#movePickGo').disabled : null
         } : null,
         mil: { from: ui.milFrom, target: ui.milTarget, selected: [...ui.milSelected], search: ui.milSearch || '' },
+        missilePick: missilePickMode ? (() => { const ms = missilePickState(); return { active: true, baseCode: missilePickMode.baseCode, dest: missilePickMode.dest, item: missilePickMode.item, dist: ms.dist != null ? Math.round(ms.dist) : null, flightSec: ms.flightSec, error: ms.error, canFire: ms.canFire, detail: ($('#missileDetail') || {}).textContent || '', goLabel: ($('#missileGo') || {}).textContent || '', goDisabled: $('#missileGo') ? !!$('#missileGo').disabled : null, banner: ($('#missileBannerText') || {}).textContent || '' }; })() : null,
+        missiles: gameState && gameState.missiles ? gameState.missiles.map((m) => ({ id: m.id, status: m.status, item: m.item, toCode: m.toCode, remain: m.remain, destroyed: m.destroyed, resultText: m.resultText })) : [],
+        missileGfx: globe && globe.missileDebug ? globe.missileDebug() : null,
         placement: placeMode ? { ...placeMode } : null,
         movingUnits: (() => { try { return computeMovingUnits().length; } catch (_) { return 0; } })(),
         selectedUnits: (() => { const w = activeSelectWorld(); return w && w.getSelectedUnits ? w.getSelectedUnits() : []; })(),

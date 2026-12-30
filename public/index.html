@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#02030a" />
   <title>EARTH DOMINION — 지구 기반 3D 클레이 전쟁 전략</title>
-  <link rel="stylesheet" href="/css/style.css?v=2.5.1" />
+  <link rel="stylesheet" href="/css/style.css?v=2.6.0" />
   <script type="importmap">
     { "imports": { "three": "/js/vendor/three.module.min.js" } }
   </script>
@@ -57,6 +57,12 @@
         <div class="rf-result" id="rfResult" data-testid="rf-result"></div>
       </div>
     </div>
+
+    <!-- v2.6.0 미사일 발사: 미사일을 보유하면 HUD에 표시 → 목표 구역 탭 → 3D 아크 발사 -->
+    <button class="missile-launch-btn" id="missileBtn" data-testid="missile-btn" type="button" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5c3.2 2.3 4.6 6.1 4.6 10.1v3.2l2.4 2.7h-4.2L12 21.5l-2.8-3H5l2.4-2.7v-3.2C7.4 8.6 8.8 4.8 12 2.5z"/><circle cx="12" cy="9.6" r="1.5"/><path d="M9.6 17.2L7 19.6M14.4 17.2l2.6 2.4"/></svg>
+      <span id="missileBtnLabel" data-testid="missile-btn-label">미사일 발사</span>
+    </button>
 
     <!-- 선택 지점 / 영토 정보 카드 -->
     <aside class="info-card" id="infoCard" data-testid="info-card" hidden>
@@ -165,13 +171,32 @@
         <button type="button" class="mp-ghost" id="movePickCancelBar" data-testid="movepick-cancel-bar">취소</button>
       </div>
     </div>
+    <!-- v2.6.0 — 미사일 목표 구역 고르기 (missilePickMode) 상단 배너 · 하단 발사 바 -->
+    <div class="missile-banner" id="missileBanner" data-testid="missile-banner" hidden>
+      <i class="mp-dot" aria-hidden="true"></i>
+      <span class="mp-text-wrap">
+        <span class="mp-text" id="missileBannerText" data-testid="missile-banner-text">미사일 목표 구역 탭 (단거리/장거리 선택)</span>
+        <span class="mp-sub" id="missileBannerSub" data-testid="missile-banner-sub"></span>
+      </span>
+      <button type="button" id="missileCancel" data-testid="missile-cancel" aria-label="미사일 발사 취소">취소</button>
+    </div>
+    <div class="missile-bar" id="missileBar" data-testid="missile-bar" hidden>
+      <div class="mp-head" data-testid="missile-target-head"><em>목표 구역</em><span id="missileTargetText">—</span></div>
+      <div class="ms-types" id="missileTypes" data-testid="missile-types"></div>
+      <div class="mp-detail" id="missileDetail" data-testid="missile-detail"></div>
+      <div class="mp-actions">
+        <button type="button" class="mp-go" id="missileGo" data-testid="missile-go" disabled>발사!</button>
+        <button type="button" class="mp-ghost" id="missileRepick" data-testid="missile-repick">다시 고르기</button>
+        <button type="button" class="mp-ghost" id="missileCancelBar" data-testid="missile-cancel-bar">취소</button>
+      </div>
+    </div>
     <div class="sel-box" id="selBox" data-testid="sel-box" hidden></div>
     <div class="toast" id="toast" data-testid="toast" hidden></div>
 
     <!-- 입장 화면 (v2.4.1 — 새로 시작 / 로그인) -->
     <div class="join" id="joinOverlay" data-testid="join-overlay">
       <div class="join-box">
-        <p class="join-kicker">EARTH DOMINION · v2.5.1</p>
+        <p class="join-kicker">EARTH DOMINION · v2.6.0</p>
         <h2>지구를 점령하라</h2>
         <div class="join-tabs" role="tablist" aria-label="입장 방식">
           <button type="button" class="join-tab active" id="joinTabNew" data-testid="join-tab-new" role="tab" aria-selected="true">새로 시작</button>
@@ -230,7 +255,7 @@
           <button class="acct-ghost danger" id="acctLogoutBtn" data-testid="acct-logout-btn" type="button">로그아웃</button>
           <p class="acct-err" id="acctDoneErr" data-testid="acct-done-err"></p>
         </div>
-        <p class="acct-foot">EARTH DOMINION v2.5.1</p>
+        <p class="acct-foot">EARTH DOMINION v2.6.0</p>
       </div>
     </div>
 
@@ -242,6 +267,6 @@
       </div>
     </div>
   </div>
-  <script type="module" src="/js/app.js?v=2.5.1"></script>
+  <script type="module" src="/js/app.js?v=2.6.0"></script>
 </body>
 </html>

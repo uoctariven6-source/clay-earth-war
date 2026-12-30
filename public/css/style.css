@@ -792,3 +792,96 @@ select.mini-select, input.mini-input {
   .mini-btn.tiny { height: 34px; padding: 0 10px; font-size: 11.5px; }
   .mil-target-row .mini-btn { height: 40px; }
 }
+
+
+/* ==========================================================================
+   EARTH DOMINION v2.6.0 — 3D 장거리 미사일 (미사일 기지 · 발사 · 폭격)
+   ========================================================================== */
+.missile-launch-btn {
+  position: absolute; left: 24px; top: 92px; z-index: 4;
+  display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 14px;
+  font-family: var(--font); font-size: 12px; font-weight: 700; letter-spacing: 0.04em; color: #ffe2d6; white-space: nowrap;
+  background: linear-gradient(180deg, rgba(52, 20, 16, 0.92), rgba(26, 12, 12, 0.92));
+  border: 1px solid rgba(255, 122, 92, 0.72); border-radius: 10px; cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 90, 60, 0.12) inset;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  transition: border-color 0.15s, background 0.15s, transform 0.12s;
+}
+.missile-launch-btn svg { width: 16px; height: 16px; flex: none; fill: none; stroke: #ff9a7a; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.missile-launch-btn b { font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: rgba(255, 106, 76, 0.34); color: #fff; font-variant-numeric: tabular-nums; }
+.missile-launch-btn:hover { border-color: #ff9a7a; background: linear-gradient(180deg, rgba(70, 26, 20, 0.94), rgba(34, 14, 14, 0.94)); }
+.missile-launch-btn:active { transform: scale(0.98); }
+.missile-launch-btn:focus-visible { outline: 1px solid #ff9a7a; outline-offset: 2px; }
+
+.missile-banner {
+  position: absolute; top: 112px; left: 50%; transform: translateX(-50%); z-index: 10;
+  display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px);
+  padding: 7px 8px 7px 13px; border-radius: 999px;
+  background: rgba(28, 10, 10, 0.94); border: 1px solid rgba(255, 122, 92, 0.85);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5); color: #ffe9e0; font-size: 12px;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.missile-banner .mp-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: #ff5a3c; flex: none;
+  box-shadow: 0 0 0 3px rgba(255, 90, 60, 0.24); animation: mpPulse 1.2s ease-in-out infinite;
+}
+.missile-banner .mp-text { font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
+.missile-banner .mp-sub { font-size: 10px; color: rgba(255, 233, 224, 0.68); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 210px; }
+.missile-banner button {
+  flex: none; height: 30px; padding: 0 13px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.3); background: rgba(255, 255, 255, 0.08);
+  color: #fff; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.missile-banner button:hover { background: rgba(255, 255, 255, 0.16); }
+.missile-banner button:focus-visible { outline: 1px solid #ff9a7a; outline-offset: 2px; }
+
+.missile-bar {
+  position: absolute; left: 50%; bottom: 116px; transform: translateX(-50%); z-index: 8;
+  width: min(540px, calc(100vw - 24px)); padding: 10px 12px 11px;
+  display: flex; flex-direction: column; gap: 5px;
+  background: rgba(16, 11, 13, 0.95); border: 1px solid rgba(255, 122, 92, 0.62); border-radius: 12px;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.58); color: var(--ink);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  animation: cardIn 0.16s ease-out;
+}
+.missile-bar .mp-head { display: flex; align-items: baseline; gap: 8px; font-size: 15px; font-weight: 700; letter-spacing: 0.04em; color: #ffd6c8; font-variant-numeric: tabular-nums; }
+.missile-bar .mp-head em { font-style: normal; font-size: 9.5px; font-weight: 600; letter-spacing: 0.12em; color: rgba(255, 214, 200, 0.62); }
+.missile-bar .mp-detail { font-size: 11.5px; min-height: 16px; color: var(--ink-dim); font-variant-numeric: tabular-nums; }
+.missile-bar .mp-detail.ok { color: var(--ok); }
+.missile-bar .mp-detail.err { color: var(--danger); }
+.missile-bar .mp-actions { display: flex; gap: 6px; margin-top: 2px; }
+.missile-bar button {
+  height: 36px; border-radius: 8px; font-family: var(--font); font-size: 12px; font-weight: 600; letter-spacing: 0.03em; cursor: pointer;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.06); color: var(--ink);
+}
+.missile-bar button.mp-go { flex: 1; border: 0; background: #ff6a4c; color: #2a0a04; }
+.missile-bar button.mp-go:hover { filter: brightness(1.08); }
+.missile-bar button.mp-go:disabled { opacity: 0.36; cursor: default; filter: none; }
+.missile-bar button.mp-ghost { flex: none; padding: 0 12px; }
+.missile-bar button.mp-ghost:hover { border-color: var(--line-strong); background: rgba(255, 255, 255, 0.1); }
+.ms-types { display: flex; gap: 6px; }
+.ms-type {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: 6px 9px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-dim); text-align: left; cursor: pointer; font-family: var(--font);
+}
+.ms-type b { font-size: 11.5px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.ms-type span { font-size: 10px; color: var(--ink-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ms-type.active { border-color: rgba(255, 122, 92, 0.8); background: rgba(255, 106, 76, 0.16); box-shadow: inset 0 -2px 0 #ff6a4c; }
+.ms-type.active b { color: #fff; }
+.ms-type:disabled { opacity: 0.35; cursor: default; }
+.mil-missile-box { margin: 0 0 8px; padding: 8px 10px; border: 1px solid rgba(255, 122, 92, 0.4); background: rgba(255, 106, 76, 0.07); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.mil-missile-box .mm-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11.5px; color: #ffd6c8; }
+.mil-missile-box .mm-row b { color: #fff; font-variant-numeric: tabular-nums; }
+.mil-missile-box .mini-btn { display: inline-flex; align-items: center; gap: 5px; }
+.mil-missile-box .mini-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (max-width: 720px) {
+  .missile-launch-btn { left: 10px; top: 130px; height: 36px; padding: 0 12px; font-size: 11.5px; }
+  .missile-banner { top: 124px; font-size: 11.5px; padding: 6px 7px 6px 11px; gap: 8px; }
+  .missile-banner .mp-sub { max-width: 150px; }
+  .missile-banner button { height: 34px; padding: 0 13px; }
+  .missile-bar { left: 8px; right: 8px; width: auto; transform: none; bottom: 152px; padding: 9px 10px 10px; }
+  .missile-bar button { height: 42px; font-size: 12.5px; }
+  .ms-type { padding: 6px 8px; }
+}

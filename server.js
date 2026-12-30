@@ -1,4 +1,4 @@
-// EARTH DOMINION — 서버 (Express + Neon Postgres + WebSocket) v2.5.1
+// EARTH DOMINION — 서버 (Express + Neon Postgres + WebSocket) v2.6.0
 // 1차: 클레이 3D 지구본 + 역지오코딩 + 전쟁 게임 기초(게임·영토·플레이어·액션)
 // 2차: 단계별 재구성 씬 + 정식 게임 루프(입장·자원·건물·제작·연구·군대·전투·영토·멀티플레이)
 import path from 'node:path';
@@ -13,7 +13,7 @@ import { createGame } from './lib/game.js';
 import { META } from './lib/gamedata.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = '2.5.1';
+export const VERSION = '2.6.0';
 export const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
@@ -243,6 +243,24 @@ edRoute('post', '/api/ed/move', (req) => game.move(tokenOf(req), req.body || {})
 edRoute('post', '/api/ed/position', (req) => game.setPosition(tokenOf(req), req.body || {}));
 edRoute('post', '/api/ed/building/move', (req) => game.moveBuilding(tokenOf(req), req.body || {}));
 edRoute('post', '/api/ed/gather', (req) => game.gather(tokenOf(req), req.body || {}));
+// v2.6.0 — 3D 장거리 미사일 발사 (미사일 기지 완공 + 보유 미사일 소모 · 사거리·초보자 보호 검사)
+// 발사 직후 비행이 끝나는 시각에 맞춰 tickMissiles + 방송을 예약해, 착탄 폭발이 정시에 모든 클라이언트에 보이게 한다.
+app.post('/api/ed/missile/launch', async (req, res, next) => {
+  try {
+    if (!(await ensureDb())) return res.status(503).json({ ok: false, error: 'DB 연결 안 됨' });
+    const out = await game.launchMissile(tokenOf(req), req.body || {});
+    if (out && out.ok === false) return res.status(400).json(out);
+    res.json(out);
+    scheduleBroadcast();
+    if (out && out.ok && out.flightSec) {
+      const ts = Number(game.timeScale) || 1;
+      const ms = Math.max(40, Math.round((out.flightSec * 1000) / ts) + 60);
+      setTimeout(async () => {
+        try { if (dbReady && game) { await game.tickMissiles(); scheduleBroadcast(0); } } catch (_) {}
+      }, ms);
+    }
+  } catch (e) { next(e); }
+});
 app.post('/api/ed/route', async (req, res, next) => {
   try {
     if (!(await ensureDb())) return res.status(503).json({ ok: false, error: 'DB 연결 안 됨' });

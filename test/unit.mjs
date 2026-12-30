@@ -1,4 +1,4 @@
-// EARTH DOMINION v2.4.1 — 단위/API/WebSocket 테스트 (격리 스키마 사용, 프로덕션 데이터 미변경)
+// EARTH DOMINION v2.6.0 — 단위/API/WebSocket 테스트 (격리 스키마 사용, 프로덕션 데이터 미변경)
 // 실행: node test/unit.mjs  (CLAY_NEON_DATABASE_URL 필요)
 // v2.4.1 계정 저장(게스트→비밀번호 등록)·로그인·중복/오류·미점령 구역 노드 노출 + 그 이전 v2.3~v2.4 기능 회귀
 //               동일 넓이 구역 200개(면적 균일·국가명 없음) · 본진/일반 구역 자원 노드 차등 ·
@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { reverseGeocode, oceanName, WORLD_TERRITORIES } from '../lib/geo.js';
-import { BUILDINGS, EQUIPMENT, RESEARCH, RESOURCES, STICKMAN, STARTER_RESOURCES, loadTerritories, territoryNodes, zoneCodeAt, zoneResourceList, unitToLatLng, nodeTrip, NODE_YIELD, NODE_GATHER_SEC } from '../lib/gamedata.js';
+import { BUILDINGS, EQUIPMENT, RESEARCH, RESOURCES, STICKMAN, STARTER_RESOURCES, loadTerritories, territoryNodes, zoneCodeAt, zoneResourceList, unitToLatLng, nodeTrip, NODE_YIELD, NODE_GATHER_SEC, MISSILE_MAP, MISSILES } from '../lib/gamedata.js';
 import { clipRingToRect, ringAbsArea, ringCentroid, zoneCodeAt as zoneCodeAtGeo, recenterTarget, clampAnchor, midpointLatLng, geoDistDeg, wrapLng } from '../public/js/zonegeom.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -25,8 +25,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let passed = 0, failed = 0;
 const failures = [];
 async function t(name, fn) {
-  try { await fn(); passed++; console.log('  PASS', name); }
-  catch (e) { failed++; failures.push(name); console.log('  FAIL', name, '-', e.message); }
+  const t0 = Date.now();
+  try { await fn(); passed++; console.log('  PASS', name, `[${((Date.now() - t0) / 1000).toFixed(1)}s]`); }
+  catch (e) { failed++; failures.push(name); console.log('  FAIL', name, '-', e.message, `[${((Date.now() - t0) / 1000).toFixed(1)}s]`); }
 }
 
 // ---------------- 1) 정적 데이터 / 지오코딩 ----------------
@@ -51,10 +52,10 @@ await t('자원 9종 전체 · 공식 이름은 HUD와 동일 (희귀 광물 아
 await t('시작 자원은 극소량 (목재 10 · 석재 5 · 식량 20, 나머지 0)', () => {
   assert.deepEqual(STARTER_RESOURCES, { iron: 0, copper: 0, coal: 0, gold: 0, stone: 5, wood: 10, food: 20, oil: 0, rare: 0 });
 });
-await t('장비/무기 28종: 개인 13 · 지상 6 · 해상 5 · 항공 4 · 제작 30~200초', () => {
-  assert.equal(EQUIPMENT.length, 28);
+await t('장비/무기 28종 + v2.6.0 미사일 2종 = 30종: 개인 13 · 지상 6 · 해상 5 · 항공 4 · 미사일 2 · 제작 30~200초', () => {
+  assert.equal(EQUIPMENT.length, 30);
   const c = (cat) => EQUIPMENT.filter((e) => e.cat === cat).length;
-  assert.equal(c('personal'), 13); assert.equal(c('ground'), 6); assert.equal(c('naval'), 5); assert.equal(c('air'), 4);
+  assert.equal(c('personal'), 13); assert.equal(c('ground'), 6); assert.equal(c('naval'), 5); assert.equal(c('air'), 4); assert.equal(c('missile'), 2);
   assert.equal(EQUIPMENT.filter((e) => e.cat === 'personal' && e.slot === 'weapon').length, 9);
   for (const e of EQUIPMENT) assert.ok(e.ko && e.cost && e.sec >= 30 && e.sec <= 200, `${e.id} sec=${e.sec}`);
   assert.ok(STICKMAN.sec >= 30 && STICKMAN.sec <= 180);
@@ -64,13 +65,16 @@ await t('인간 명칭: 클레이 졸라맨 → 클레이 인간 / 전체 명칭
   assert.ok(!JSON.stringify(STICKMAN).includes('졸라맨'));
   assert.ok(STICKMAN.desc.includes('인간'));
 });
-await t('건물 19종 (기초 6 · 중급 6 · 고급 7) — 건설 시간 천천히: 기초 45~90초 · 중급 2~4분 · 고급 5~8분', () => {
-  assert.equal(BUILDINGS.length, 19);
+await t('건물 20종 (기초 6 · 중급 6 · 고급 8 — v2.6.0 미사일 기지 포함) — 건설 시간 천천히', () => {
+  assert.equal(BUILDINGS.length, 20);
   const byTier = (x) => BUILDINGS.filter((b) => b.tier === x);
-  assert.equal(byTier(1).length, 6); assert.equal(byTier(2).length, 6); assert.equal(byTier(3).length, 7);
+  assert.equal(byTier(1).length, 6); assert.equal(byTier(2).length, 6); assert.equal(byTier(3).length, 8);
   for (const b of byTier(1)) assert.ok(b.sec >= 45 && b.sec <= 90, `${b.id} ${b.sec}`);
   for (const b of byTier(2)) assert.ok(b.sec >= 120 && b.sec <= 240, `${b.id} ${b.sec}`);
-  for (const b of byTier(3)) assert.ok(b.sec >= 300 && b.sec <= 480, `${b.id} ${b.sec}`);
+  for (const b of byTier(3)) assert.ok(b.sec >= 240 && b.sec <= 480, `${b.id} ${b.sec}`);
+  const mb = BUILDINGS.find((b) => b.id === 'missile_base');
+  assert.ok(mb && mb.ko === '미사일 기지' && mb.tier === 3 && mb.req === 'lab' && mb.sec === 240 && mb.def === 20);
+  assert.deepEqual(mb.cost, { stone: 130, iron: 120, oil: 50, rare: 10 });
 });
 await t('연구 12종 · 동일 넓이 구역 200개 (150~250): Z코드 · 면적 균일(최대/최소 ≤ 1.03) · 국가명 없는 구역명', async () => {
   assert.equal(RESEARCH.length, 12);
@@ -230,12 +234,14 @@ const stateOf = async (token) => (await j('/api/ed/state?token=' + token)).body;
 
 await t('GET /api/health -> v2.4.1, db.connected', async () => {
   const { status, body } = await j('/api/health');
-  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.5.1'); assert.equal(body.db.connected, true);
+  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.6.0'); assert.equal(body.db.connected, true);
 });
-await t('GET /api/ed/meta: 장비 28 · 건물 19 · 연구 12 · 자원 9 · 동일 넓이 구역 정보(200개, 균일 면적)', async () => {
+await t('GET /api/ed/meta: 장비 30(미사일 2 포함) · 건물 20 · 연구 12 · 자원 9 · 동일 넓이 구역 정보(200개, 균일 면적)', async () => {
   const { body } = await j('/api/ed/meta');
-  assert.equal(body.version, '2.5.1');
-  assert.equal(body.equipment.length, 28); assert.equal(body.buildings.length, 19); assert.equal(body.research.length, 12); assert.equal(body.resources.length, 9);
+  assert.equal(body.version, '2.6.0');
+  assert.equal(body.equipment.length, 30); assert.equal(body.buildings.length, 20); assert.equal(body.research.length, 12); assert.equal(body.resources.length, 9);
+  assert.equal(body.missiles.length, 2); assert.deepEqual(body.missiles.map((m) => m.id).sort(), ['long_missile', 'short_missile']);
+  assert.ok(body.craftCats.some((c) => c.id === 'missile' && c.ko === '미사일'));
   assert.ok(body.nodeYield && body.nodeYield.wood === 8);
   assert.equal(body.zoneInfo.equalArea, true); assert.equal(body.zoneInfo.count, 200); assert.ok(body.zoneInfo.ratio <= 1.03);
 });
@@ -586,7 +592,9 @@ await t('정적 자산 제공 (동일 넓이 구역 데이터 포함, 실제 국
 await t('v2.5.0 클라이언트 UI: 지도 구역 탭 이동(배너·확인 바) · 인간 탭 이동 버튼 · 군사 탭 검색/전체 선택/지도에서 고르기', async () => {
   const html = await (await fetch(BASE + '/')).text();
   assert.ok(html.includes('movePickBanner') && html.includes('movePickBar') && html.includes('btnMoveZone') && html.includes('movePickGo'));
-  assert.ok(html.includes('v2.5.1'));
+  assert.ok(html.includes('v2.6.0'));
+  // v2.6.0 미사일 UI 요소
+  assert.ok(html.includes('missileBtn') && html.includes('missileBanner') && html.includes('missileBar') && html.includes('missileGo'));
   const appjs = await (await fetch(BASE + '/js/app.js')).text();
   for (const needle of ['startMovePick', 'movePickMode', '다른 구역으로 이동', '지도에서 고르기', '전체 선택', '선택 해제', '이동 출발', '점령 출발', '공격 출발', '구역 번호·이름·바이옴·자원 검색', 'data-act="unit-move"', 'mil-select-all', 'mil-select-none', 'mil-pick-map', 'mil-quick']) {
     assert.ok(appjs.includes(needle), 'app.js missing: ' + needle);
@@ -678,6 +686,123 @@ await t('v2.4.1 등록 후에도 기존 토큰 재접속 유지(비밀번호 유
   const stB = await stateOf(B.token);
   assert.equal(stB.me.registered, false); assert.equal(stB.me.pid, B.pid);
 });
+
+// ---------------- 3.5) v2.6.0 미사일 기지 · 미사일 제작(소모품) · 지구본 발사 · 작탄 피해 ----------------
+console.log('[3.5/4] v2.6.0 미사일 기지 · 발사/사거리/초보자 보호/작탄');
+const { Pool: TPool, neonConfig: tNeonConfig } = await import('@neondatabase/serverless');
+const tWs = (await import('ws')).default;
+tNeonConfig.webSocketConstructor = tWs.WebSocket || tWs;
+const uT = new URL(DB_URL); uT.searchParams.delete('channel_binding'); uT.searchParams.delete('sslmode');
+const dbPool = new TPool({ connectionString: uT.toString() });
+const tbl = (n) => `"${SCHEMA}".${n}`;
+const sqlq = (text, params) => dbPool.query(text, params);
+function havKm(a, b) {
+  const R = 6371, toR = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * toR, dLng = (b.lng - a.lng) * toR;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * toR) * Math.cos(b.lat * toR) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+let M1 = null, M2 = null, MHOME = null, NEAR = null;
+await t('v2.6.0 미사일 데이터/UI: 단거리·장거리 미사일 2종(사거리·위력·비행·제작) · 미사일 기지 필요 · [생산] 미사일 탭 · HUD 발사 버튼 · 3D 미사일 글레어', async () => {
+  const S = MISSILE_MAP.short_missile, L = MISSILE_MAP.long_missile;
+  assert.equal(MISSILES.length, 2);
+  assert.equal(S.ko, '단거리 미사일'); assert.equal(S.rangeKm, 3500); assert.equal(S.dmg, 95); assert.equal(S.speedSec, 8); assert.equal(S.req, 'missile_base'); assert.equal(S.sec, 65);
+  assert.deepEqual(S.cost, { iron: 55, coal: 20, oil: 25 });
+  assert.equal(L.ko, '장거리 미사일'); assert.equal(L.rangeKm, 20000); assert.equal(L.dmg, 180); assert.equal(L.speedSec, 14); assert.equal(L.req, 'missile_base'); assert.equal(L.sec, 110);
+  assert.deepEqual(L.cost, { iron: 95, copper: 30, coal: 35, oil: 50, rare: 10 });
+  const appjs = await (await fetch(BASE + '/js/app.js')).text();
+  for (const needle of ['missilePickMode', 'startMissilePick', 'confirmMissileLaunch', '미사일 목표 구역 탭', '미사일 발사', 'mil-missile', "['missile', '미사일 2종", 'globe.updateMissiles']) assert.ok(appjs.includes(needle), 'app.js missing ' + needle);
+  const css = await (await fetch(BASE + '/css/style.css')).text();
+  assert.ok(css.includes('.missile-launch-btn') && css.includes('.missile-banner') && css.includes('.missile-bar'));
+  const gj = await (await fetch(BASE + '/js/globe.js')).text();
+  for (const needle of ['updateMissiles', 'animateMissiles', 'addImpact', 'trailGeo']) assert.ok(gj.includes(needle), 'globe.js missing ' + needle);
+  const mj = await (await fetch(BASE + '/js/models.js')).text();
+  assert.ok(mj.includes("case 'missile_base'"));
+});
+await t('v2.6.0 발사 검증: 기지·보유 수량·내 구역·초보자 보호·사거리 초과 거부 · 발사 시 1발 소모 + 발사 이벤트 + 상태에 미사일 포함', async () => {
+  M1 = (await post('/api/ed/join', { nickname: '미사일왕' })).body; assert.equal(M1.ok, true, M1.error);
+  M2 = (await post('/api/ed/join', { nickname: '표적' })).body; assert.equal(M2.ok, true, M2.error);
+  const st1 = await stateOf(M1.token);
+  MHOME = st1.territories.find((t) => t.mine).code;
+  const m2home = (await stateOf(M2.token)).territories.find((t) => t.mine).code;
+  // 격리 스키마에 미사일 기지 완공 + 자원 준비
+  await sqlq(`INSERT INTO ${tbl('ed_buildings')} (pid, tcode, type, x, z, rot, status, remain, total) VALUES ($1,$2,'missile_base',3.9,-3.9,0,'done',0,240)`, [M1.pid, MHOME]);
+  await sqlq(`UPDATE ${tbl('ed_players')} SET res=$2 WHERE pid=$1`, [M1.pid, JSON.stringify({ iron: 900, copper: 400, coal: 400, gold: 100, stone: 400, wood: 400, food: 400, oil: 400, rare: 200 })]);
+  // 1) 미사일 없음 → 거부 (사거리 내 미점령 이웃 구역을 목표로: 보호·사거리 검사를 통과한 뒤 보유량 검사)
+  const noAmmoTo = (st1.territories.find((t) => t.code === MHOME).neighbors || []).find((c) => c !== m2home) || null;
+  assert.ok(noAmmoTo, 'near empty target');
+  const noAmmo = (await post('/api/ed/missile/launch', { token: M1.token, item: 'short_missile', toCode: noAmmoTo })).body;
+  assert.equal(noAmmo.ok, false); assert.match(noAmmo.error, /보유한 단거리 미사일/);
+  // 보유 미사일 지급: 서버의 주기 틱(tickAll)이 옛 행(inventory {})을 뒤늦게 되쓰는 경쟁을 피하려고
+  // 한 번 상태를 읽어(tick 직렬화) 진행 중인 틱을 마무리시킨 뒤 다시 적용한다.
+  const INV_SEED = JSON.stringify({ short_missile: 2, long_missile: 1 });
+  await sqlq(`UPDATE ${tbl('ed_players')} SET inventory=$2 WHERE pid=$1`, [M1.pid, INV_SEED]);
+  await stateOf(M1.token);
+  await sqlq(`UPDATE ${tbl('ed_players')} SET inventory=$2 WHERE pid=$1`, [M1.pid, INV_SEED]);
+  assert.equal((await sqlq(`SELECT inventory FROM ${tbl('ed_players')} WHERE pid=$1`, [M1.pid])).rows[0].inventory.short_missile, 2, 'seed inventory');
+  // 2) 내 구역 → 거부
+  const own = (await post('/api/ed/missile/launch', { token: M1.token, item: 'short_missile', toCode: MHOME })).body;
+  assert.equal(own.ok, false); assert.equal(own.error, '내 구역에는 발사할 수 없습니다');
+  // 3) 초보자 보호 중인 상대 → 거부
+  const prot = (await post('/api/ed/missile/launch', { token: M1.token, item: 'short_missile', toCode: m2home })).body;
+  assert.equal(prot.ok, false); assert.equal(prot.error, '상대가 초보자 보호 중이라 발사할 수 없습니다');
+  // 4) 사거리 초과: 가장 먼 미점령 구역(>3,500km) → 단거리 거부
+  const homeT = st1.territories.find((t) => t.code === MHOME);
+  const far = st1.territories.filter((t) => !t.owner && t.code !== MHOME).map((t) => ({ t, d: havKm(homeT, t) })).sort((a, b) => b.d - a.d)[0];
+  assert.ok(far.d > 3500, 'far zone ' + far.d);
+  const outR = (await post('/api/ed/missile/launch', { token: M1.token, item: 'short_missile', toCode: far.t.code })).body;
+  assert.equal(outR.ok, false); assert.equal(outR.error, '단거리 미사일 사거리 초과 — 장거리 미사일을 사용하세요');
+  // 5) 장거리 미사일 → 사거리 내(≤20,000km) 발사 성공 · 1발 소모 · 상태/이벤트 반영
+  const lg = (await post('/api/ed/missile/launch', { token: M1.token, item: 'long_missile', toCode: far.t.code })).body;
+  assert.equal(lg.ok, true, lg.error); assert.equal(lg.missile.status, 'flying'); assert.equal(lg.missile.dmg, 180); assert.equal(lg.missile.total, 14);
+  const stA = await stateOf(M1.token);
+  assert.equal(stA.me.inventory.long_missile, undefined); assert.equal(stA.me.inventory.short_missile, 2);
+  assert.ok(stA.missiles.some((m) => m.id === lg.missile.id && m.toCode === far.t.code), 'state missiles');
+  assert.ok(stA.events.some((e) => e.kind === 'missile' && /발사/.test(e.text) && /장거리 미사일/.test(e.text)));
+});
+await t('v2.6.0 단거리 발사 → 비행(시간 가속) 후 작탄: 적 유닛 파괴 · 상태 done · 착탄/피격 이벤트 · 이중 작탄 없음', async () => {
+  const st1 = await stateOf(M1.token);
+  const homeT = st1.territories.find((t) => t.code === MHOME);
+  NEAR = homeT.neighbors.find((c) => c !== MHOME);
+  assert.ok(NEAR, 'neighbor');
+  const nearT = st1.territories.find((t) => t.code === NEAR);
+  const dNear = havKm(homeT, nearT);
+  assert.ok(dNear <= 3500, 'near dist ' + dNear);
+  const m2HomeNow = (await stateOf(M2.token)).territories.find((t) => t.mine).code;
+  await sqlq(`UPDATE ${tbl('ed_territories')} SET owner_pid=NULL WHERE code=$1`, [m2HomeNow]);
+  await sqlq(`UPDATE ${tbl('ed_territories')} SET owner_pid=$2, claimed_at=NOW() WHERE code=$1`, [NEAR, M2.pid]);
+  await sqlq(`UPDATE ${tbl('ed_players')} SET protected=FALSE WHERE pid=$1`, [M2.pid]);
+  // 표적 구역에 완공 건물 2개 → 서버 틱의 초보자 보호 해제 규칙과 일관 (동시 틱이 옛 protected=TRUE 를 되돌려 쓰는 경쟁 방지)
+  await sqlq(`INSERT INTO ${tbl('ed_buildings')} (pid, tcode, type, x, z, rot, status, remain, total) VALUES ($1,$2,'shelter',-3.5,-3.5,0,'done',0,55), ($1,$2,'warehouse',3.5,3.5,0,'done',0,60)`, [M2.pid, NEAR]);
+  await sqlq(`UPDATE ${tbl('ed_units')} SET tcode=$1 WHERE pid=$2`, [NEAR, M2.pid]);
+  for (let i = 0; i < 2; i++) await sqlq(`INSERT INTO ${tbl('ed_units')} (pid, tcode, kind, name, role, equip, x, z) VALUES ($1,$2,'stickman',$3,'idle','{}'::jsonb,0,0)`, [M2.pid, NEAR, '표적 인간']);
+  const before = (await stateOf(M2.token)).territories.find((t) => t.code === NEAR).units.length;
+  assert.equal(before, 3);
+  const r = (await post('/api/ed/missile/launch', { token: M1.token, item: 'short_missile', fromCode: MHOME, toCode: NEAR })).body;
+  assert.equal(r.ok, true, r.error); assert.equal(r.missile.dmg, 95); assert.equal(r.missile.total, 8);
+  const stA = await stateOf(M1.token);
+  assert.equal(stA.me.inventory.short_missile, 1);
+  let done = null;
+  for (let i = 0; i < 40; i++) {
+    await sleep(200);
+    const s = await stateOf(M1.token);
+    const mm = s.missiles.find((m) => m.id === r.missile.id);
+    if (mm && mm.status === 'done') { done = { mm, s }; break; }
+  }
+  assert.ok(done && done.mm.status === 'done', 'impact resolved');
+  assert.ok(done.mm.destroyed >= 1, 'destroyed ' + done.mm.destroyed);
+  assert.match(done.mm.resultText, /착탄! 적 유닛 \d+기 파괴/);
+  const stB = await stateOf(M2.token);
+  const after = stB.territories.find((t) => t.code === NEAR).units.length;
+  assert.equal(after, before - done.mm.destroyed, `units ${before} -> ${after}, destroyed ${done.mm.destroyed}`);
+  assert.ok(done.s.events.some((e) => e.kind === 'missile' && /착탄/.test(e.text)));
+  assert.ok(stB.events.some((e) => e.kind === 'missile' && /미사일왕님의 단거리 미사일/.test(e.text)), 'victim event');
+  await sleep(700);
+  const stC = await stateOf(M2.token);
+  assert.equal(stC.territories.find((t) => t.code === NEAR).units.length, after, 'no double impact');
+});
+await dbPool.end().catch(() => {});
 
 // ---------------- 4) 정리 ----------------
 console.log('[4/4] 정리 (격리 스키마 삭제)');
