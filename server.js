@@ -13,7 +13,7 @@ import { createGame } from './lib/game.js';
 import { META } from './lib/gamedata.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = '2.4.0';
+export const VERSION = '2.4.1';
 export const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
@@ -230,6 +230,9 @@ app.post('/api/war/games/:code/territories/:tcode/claim', async (req, res, next)
 app.get('/api/ed/meta', (req, res) => res.json({ ok: true, version: VERSION, ...META }));
 
 edRoute('post', '/api/ed/join', (req) => game.join(req.body && req.body.nickname, req.body && req.body.token));
+// v2.4.1 — 닉네임·비밀번호 계정 저장(현재 세션에 비밀번호 부여) · 로그인(다른 기기 이어하기)
+edRoute('post', '/api/ed/register', (req) => game.register(tokenOf(req), req.body || {}));
+edRoute('post', '/api/ed/login', (req) => game.login(req.body || {}));
 edRoute('get', '/api/ed/state', (req) => game.getState(tokenOf(req)), { broadcast: false });
 edRoute('post', '/api/ed/build', (req) => game.build(tokenOf(req), req.body || {}));
 edRoute('post', '/api/ed/craft', (req) => game.craft(tokenOf(req), req.body || {}));
@@ -300,7 +303,8 @@ async function doBroadcast() {
   broadcasting = false;
 }
 
-const wss = new WebSocketServer({ server, path: '/ws' });
+// v2.4.1 — 200개 구역의 자원 노드까지 상태에 포함되어 페이로드가 커졌으므로 WebSocket 메시지 압축을 켠다
+const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 6 } } });
 wss.on('connection', (ws) => {
   sockets.set(ws, { pid: null, token: null });
   ws.on('message', async (raw) => {

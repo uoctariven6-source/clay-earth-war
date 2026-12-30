@@ -500,8 +500,29 @@ export function createResourceNode(res, kind, clayNormal) {
       break;
     }
     default: {
+      // v2.4.1 — 석탄 광맥은 돌·바위와 또렷이 구분되는 검은 광택 탄피 + 밝은 하이라이트 + 광산 램프
+      if (res === 'coal') {
+        b.ball(0.62, '#767b83', 0, 0.34, 0, 1.3, 0.86, 1.08);
+        b.ball(0.38, '#676c74', -0.48, 0.2, 0.3, 1.1, 0.8, 1.0);
+        b.ball(0.34, '#84898f', 0.5, 0.18, -0.25, 1.05, 0.8, 1.0);
+        const coalMat = { roughness: 0.24, metalness: 0.25, emissive: new THREE.Color('#0b0e14') };
+        const spots = [[-0.24, 0.66, 0.3], [0.28, 0.62, -0.1], [0.02, 0.76, -0.34], [0.36, 0.46, 0.32], [-0.42, 0.42, -0.26], [0.02, 0.5, 0.42]];
+        for (let i = 0; i < spots.length; i++) {
+          const [x, y, z] = spots[i];
+          const s = (0.95 + (i % 3) * 0.18) * 1.62;
+          b.add(new THREE.ConeGeometry(0.115 * s, 0.34 * s, 5), i % 2 ? '#0f1218' : '#1c2129', x, y, z, (i - 2) * 0.24, i * 0.8, (i % 2 ? 1 : -1) * 0.2, coalMat);
+        }
+        // 반짝이는 밝은 광택면 (멀리서도 석탄 광맥이 눈에 띄게)
+        const glint = { roughness: 0.18, metalness: 0.35, emissive: new THREE.Color('#3e5870') };
+        b.add(new THREE.ConeGeometry(0.07, 0.2, 4), '#a9c0d6', 0.16, 0.9, 0.1, 0.22, 0.5, 0.1, glint);
+        b.add(new THREE.ConeGeometry(0.06, 0.17, 4), '#a9c0d6', -0.22, 0.84, -0.1, -0.22, 1.1, -0.15, glint);
+        // 광산 표식 말뚝 + 작은 호박색 램프
+        b.cyl(0.12, 0.12, 0.34, '#8a5a34', 0.72, 0.17, 0.48, 0, 0, 0, 8);
+        b.box(0.17, 0.17, 0.17, '#ffcf4a', 0.72, 0.43, 0.48, 0, 0.4, 0, { roughness: 0.45, metalness: 0.05, emissive: new THREE.Color('#8a6408') });
+        break;
+      }
       // 광맥(ore): 바위 + 자원 색 결정
-      const ORE_HEX = { iron: '#9a5b3c', copper: '#d07a35', coal: '#2e3238', gold: '#e8bf2a', rare: '#a45cf0' };
+      const ORE_HEX = { iron: '#9a5b3c', copper: '#d07a35', coal: '#14171d', gold: '#e8bf2a', rare: '#a45cf0' };
       const hex = ORE_HEX[res] || '#9a5b3c';
       b.ball(0.62, '#8d8f93', 0, 0.34, 0, 1.3, 0.86, 1.08);
       b.ball(0.38, '#7d8085', -0.48, 0.2, 0.3, 1.1, 0.8, 1.0);
@@ -589,7 +610,7 @@ export function createCarry(res, clayNormal) {
     b.cyl(0.13, 0.13, 0.32, '#2f353b', 0, 0.16, 0, 0, 0, 0, 12);
     b.cyl(0.14, 0.14, 0.05, '#e3b01a', 0, 0.25, 0, 0, 0, 0, 12);
   } else {
-    const ORE_HEX = { iron: '#9a5b3c', copper: '#d07a35', coal: '#2e3238', gold: '#e8bf2a', rare: '#a45cf0' };
+    const ORE_HEX = { iron: '#9a5b3c', copper: '#d07a35', coal: '#14171d', gold: '#e8bf2a', rare: '#a45cf0' };
     b.ball(0.17, ORE_HEX[res] || '#9a5b3c', 0, 0.16, 0, 1.15, 0.9, 1.05);
     b.ball(0.11, '#8d8f93', 0.12, 0.28, 0.04, 1, 0.9, 1);
   }

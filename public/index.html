@@ -34,6 +34,10 @@
           <span class="chip-name" id="chipName" data-testid="chip-name">—</span>
           <span class="badge" id="chipBadge" data-testid="chip-badge" hidden>보호 중</span>
         </div>
+        <button class="acct-btn" id="acctBtn" data-testid="acct-btn" type="button" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.9 8.2-7 10-4.1-1.8-7-5.4-7-10V6l7-3z"></path><path d="M9 12l2.2 2.2L15.2 10"></path></svg>
+          <span id="acctBtnLabel">계정 저장</span>
+        </button>
         <div class="hud-status" id="status" data-testid="status">초기화 중…</div>
       </div>
     </header>
@@ -143,15 +147,69 @@
     <div class="sel-box" id="selBox" data-testid="sel-box" hidden></div>
     <div class="toast" id="toast" data-testid="toast" hidden></div>
 
-    <!-- 입장 화면 -->
+    <!-- 입장 화면 (v2.4.1 — 새로 시작 / 로그인) -->
     <div class="join" id="joinOverlay" data-testid="join-overlay">
       <div class="join-box">
-        <p class="join-kicker">EARTH DOMINION</p>
+        <p class="join-kicker">EARTH DOMINION · v2.4.1</p>
         <h2>지구를 점령하라</h2>
-        <p class="join-desc">닉네임을 입력하고 첫 클레이 인간으로 시작하세요.<br />빈 동일 넓이 구역 1개가 배정되고, 초보자 보호가 적용됩니다.</p>
-        <input id="joinName" maxlength="16" placeholder="닉네임 (최대 16자)" data-testid="join-name" autocomplete="off" />
-        <button id="joinBtn" data-testid="join-btn" type="button">입장하기</button>
+        <div class="join-tabs" role="tablist" aria-label="입장 방식">
+          <button type="button" class="join-tab active" id="joinTabNew" data-testid="join-tab-new" role="tab" aria-selected="true">새로 시작</button>
+          <button type="button" class="join-tab" id="joinTabLogin" data-testid="join-tab-login" role="tab" aria-selected="false">로그인</button>
+        </div>
+        <div id="joinNewPane" data-testid="join-new-pane">
+          <p class="join-desc">닉네임을 입력하고 첫 클레이 인간으로 시작하세요.<br />빈 동일 넓이 구역 1개가 배정되고, 초보자 보호가 적용됩니다.</p>
+          <input id="joinName" maxlength="16" placeholder="닉네임 (최대 16자)" data-testid="join-name" autocomplete="off" />
+          <button id="joinBtn" data-testid="join-btn" type="button">입장하기</button>
+        </div>
+        <div id="joinLoginPane" data-testid="join-login-pane" hidden>
+          <p class="join-desc">닉네임과 비밀번호로 어느 기기에서든<br />하던 게임을 그대로 이어서 플레이하세요.</p>
+          <input id="loginName" maxlength="16" placeholder="닉네임" data-testid="login-name" autocomplete="username" />
+          <input id="loginPw" type="password" maxlength="64" placeholder="비밀번호" data-testid="login-pw" autocomplete="current-password" />
+          <button id="loginBtn" data-testid="login-btn" type="button">로그인</button>
+        </div>
         <p class="join-err" id="joinErr" data-testid="join-err"></p>
+      </div>
+    </div>
+
+    <!-- v2.4.1 계정 저장 / 내 계정 모달 -->
+    <div class="acct" id="acctOverlay" data-testid="acct-overlay" hidden>
+      <div class="acct-box" role="dialog" aria-modal="true" aria-labelledby="acctTitle">
+        <button class="acct-close" id="acctClose" type="button" aria-label="닫기" data-testid="acct-close">×</button>
+        <p class="acct-kicker" id="acctKicker">계정 저장</p>
+        <h2 class="acct-title" id="acctTitle" data-testid="acct-title">지금 판 계정에 저장</h2>
+
+        <div id="acctRegisterPane" data-testid="acct-register-pane">
+          <p class="acct-desc">현재 영토·건물·자원이 그대로 유지되면서 다른 기기에서도 이어할 수 있어요.</p>
+          <label class="acct-field"><span>닉네임</span>
+            <input id="acctName" maxlength="16" placeholder="닉네임 (1~16자)" data-testid="acct-name" autocomplete="username" />
+          </label>
+          <label class="acct-field"><span>비밀번호</span>
+            <input id="acctPw" type="password" maxlength="64" placeholder="4자 이상" data-testid="acct-pw" autocomplete="new-password" />
+          </label>
+          <label class="acct-field"><span>비밀번호 확인</span>
+            <input id="acctPw2" type="password" maxlength="64" placeholder="다시 입력" data-testid="acct-pw2" autocomplete="new-password" />
+          </label>
+          <button class="acct-primary" id="acctSaveBtn" data-testid="acct-save-btn" type="button">지금 판 계정에 저장</button>
+          <p class="acct-err" id="acctErr" data-testid="acct-err"></p>
+        </div>
+
+        <div id="acctDonePane" data-testid="acct-done-pane" hidden>
+          <div class="acct-status">
+            <span class="acct-status-badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.9 8.2-7 10-4.1-1.8-7-5.4-7-10V6l7-3z"></path><path d="M9 12l2.2 2.2L15.2 10"></path></svg>저장 완료</span>
+            <p class="acct-status-name" id="acctDoneName" data-testid="acct-done-name">—</p>
+          </div>
+          <p class="acct-desc">이 닉네임과 비밀번호로 다른 기기에서도 이어서 플레이할 수 있어요.</p>
+          <div class="acct-confirm" id="acctConfirm" data-testid="acct-confirm" hidden>
+            <p>이 기기에서 로그아웃할까요?<br /><span>로그아웃해도 계정과 게임 진행은 그대로 남아 있어요.</span></p>
+            <div class="acct-confirm-row">
+              <button class="acct-ghost" id="acctLogoutCancel" data-testid="acct-logout-cancel" type="button">취소</button>
+              <button class="acct-ghost danger" id="acctLogoutYes" data-testid="acct-logout-yes" type="button">로그아웃</button>
+            </div>
+          </div>
+          <button class="acct-ghost danger" id="acctLogoutBtn" data-testid="acct-logout-btn" type="button">로그아웃</button>
+          <p class="acct-err" id="acctDoneErr" data-testid="acct-done-err"></p>
+        </div>
+        <p class="acct-foot">EARTH DOMINION v2.4.1</p>
       </div>
     </div>
 

@@ -4,7 +4,7 @@ export const RES_KO = {
   wood: '목재', food: '식량', oil: '석유', rare: '희귀'
 };
 export const RES_COLOR = {
-  iron: '#c0744a', copper: '#e28a3c', coal: '#565d68', gold: '#f2c531', stone: '#c9c3b6',
+  iron: '#c0744a', copper: '#e28a3c', coal: '#8fa9c4', gold: '#f2c531', stone: '#c9c3b6',
   wood: '#6fbf52', food: '#e8c55a', oil: '#8a93a0', rare: '#b06cf5'
 };
 export const AIR_KINDS = new Set(['fighter', 'transport_plane', 'helicopter', 'scout_drone']);

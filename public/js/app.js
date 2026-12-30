@@ -132,7 +132,7 @@ let resFinderOpen = false;
 const FILTER_RES_ORDER = ['coal', 'gold', 'copper', 'oil', 'rare', 'iron', 'stone', 'wood', 'food'];
 
 // UI state
-const ui = { sheetTab: null, buildTerr: null, milTarget: null, milFrom: null, charUnit: null, resSig: '', sub: { build: '1', craft: 'personal', research: '1', map: 'mine' } };
+const ui = { sheetTab: null, buildTerr: null, milTarget: null, milFrom: null, milSelected: new Set(), milSelFrom: null, charUnit: null, resSig: '', sub: { build: '1', craft: 'personal', research: '1', map: 'mine' } };
 let toastTimer = null;
 let lastStateFetch = 0;
 let stateRecvPerf = performance.now();
@@ -238,6 +238,8 @@ async function refreshState() {
 let ws = null, wsOpen = false;
 function connectWs() {
   if (!token) return;
+  if (ws) { try { ws.onclose = null; ws.close(); } catch (_) {} ws = null; }
+  wsOpen = false;
   try {
     const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
     ws = new WebSocket(url);
@@ -590,7 +592,7 @@ async function descendOne(next, opts, tapPoint) {
   }
 }
 
-function setBusyLabel(t) { $('#status').textContent = `v2.4 · ${t}…`; }
+function setBusyLabel(t) { $('#status').textContent = `v2.4.1 · ${t}…`; }
 
 async function goToStage(target, opts = {}) {
   if (busy) return false;
@@ -1085,15 +1087,20 @@ function selectMiniNode(node) {
   miniWorld.setMarker(null);
   const [la, lo] = miniWorld.field.toLatLng(node.lx, node.lz);
   cardTarget = { type: 'node', node, lat: la, lng: lo };
+  const terrNow = zoneInfoAt(la, lo);
+  // v2.4.1 — 미점령 구역의 노드도 보이지만 채집은 내 영토에서만 가능
+  const mineHere = !!(terrNow && terrNow.mine);
+  const ownerNote = mineHere ? '내 구역' : (terrNow && terrNow.owner ? `${terrNow.owner.nickname}${terrNow.owner.protected ? ' · 보호 중' : ''}` : '미점령 — 점령 후 채집 가능');
   $('#infoCard').hidden = false;
   $('#infoKicker').textContent = '채집 자원 노드';
   $('#infoTitle').textContent = `${RES_KO[node.res] || node.res}`;
   $('#infoLatLng').textContent = formatLatLng(la, lo);
-  { const terr = zoneInfoAt(la, lo); fillRowsFromTerritory(terr, miniWorld.field.biomeAt(node.lx, node.lz)); }
+  { const terr = terrNow; fillRowsFromTerritory(terr, miniWorld.field.biomeAt(node.lx, node.lz)); }
   const travel = Math.round((Math.hypot(node.x, node.z) / 2.1) * 10) / 10;
   const total = Math.round((travel * 2 + node.gatherSec) * 10) / 10;
   const bonus = node.gatherSec;
   $('#terrBox').innerHTML = `<div class="terr-row"><span class="k">자원</span><b style="color:${RES_COLOR[node.res] || '#fff'}">${RES_KO[node.res] || node.res}</b></div>
+    <div class="terr-row"><span class="k">소유</span><span data-testid="node-owner">${ownerNote}</span></div>
     <div class="terr-row"><span class="k">1회 채집량</span><span>${node.amount}</span></div>
     <div class="terr-row"><span class="k">채집 시간</span><span>${bonus}초</span></div>
     <div class="terr-row"><span class="k">왕복 예상</span><span>이동 ${travel}초 × 2 + 채집 ${bonus}초 = ${total}초</span></div>`;
@@ -1101,11 +1108,13 @@ function selectMiniNode(node) {
   $('#statusBox').hidden = true;
   $('#btnApproach').hidden = true; $('#btnClaim').hidden = true; $('#btnAttack').hidden = true;
   const btnG = $('#btnGather');
-  btnG.hidden = false;
+  btnG.hidden = !mineHere;
   const selN = miniWorld.getSelectedUnits ? miniWorld.getSelectedUnits().length : 0;
   btnG.textContent = selN > 1 ? `선택된 인간 ${selN}명 모두 채집 지시` : '이 자원 채집 지시';
   $('#infoActions').hidden = false;
-  $('#infoFoot').textContent = '지시한 인간이 이 노드까지 걸어가 채집하고, 자원을 들고 기지(창고)로 돌아와 납품해야 창고에 적재됩니다.';
+  $('#infoFoot').textContent = mineHere
+    ? '지시한 인간이 이 노드까지 걸어가 채집하고, 자원을 들고 기지(창고)로 돌아와 납품해야 창고에 적재됩니다.'
+    : '미점령 구역의 자원 노드는 미리 볼 수 있지만, 이 구역을 먼저 점령해야 채집할 수 있습니다.';
   syncJoystickUi();
 }
 
@@ -1114,6 +1123,8 @@ async function assignGatherFromNode() {
   const node = cardTarget.node;
   const tcode = node.tcode || miniWorld.getState().territory;
   if (!tcode) { showToast('채집할 구역이 없습니다.', 'err'); return; }
+  const terrNow = gameState.territories.find((t) => t.code === tcode);
+  if (!terrNow || !terrNow.mine) { showToast('내 영토에서만 채집할 수 있습니다.', 'err', 2800); return; }
   const stick = gameState.myUnits.filter((u) => u.kind === 'stickman' && u.tcode === tcode);
   if (!stick.length) { showToast('이 구역에 채집을 지시할 인간이 없습니다.', 'err'); return; }
   // v2.2.0 — 다중 선택 상태면 선택된 인간 전원에게 채집 지시
@@ -1171,13 +1182,33 @@ $('#btnAttack').addEventListener('click', () => {
 
 async function claimTerritory(code) {
   if (!gameState) return;
-  const own = gameState.myUnits.filter((u) => u.kind === 'stickman' && u.tcode && u.tcode !== '__moving__' && gameState.territories.some((t) => t.code === u.tcode && t.mine));
-  if (!own.length) { showToast('파견할 인간이 없습니다. [생산] 탭에서 인간을 훈련하세요.', 'err'); return; }
+  const target = gameState.territories.find((t) => t.code === code);
+  if (!target) { showToast('목표 구역을 찾을 수 없습니다.', 'err'); return; }
+  const usable = gameState.myUnits.filter((u) => u.kind === 'stickman' && u.tcode && u.tcode !== '__moving__' && gameState.territories.some((t) => t.code === u.tcode && t.mine));
+  if (!usable.length) { showToast('파견할 인간이 없습니다. [생산] 탭에서 인간을 훈련하세요.', 'err'); return; }
+  // v2.4.1 — 2차/3차 월드에서 선택해 둔 인간이 있으면 그 선택된 인간들만, 실제로 서 있는 구역에서 파견한다
+  const w = controlWorld();
+  const selIds = w && w.getSelectedUnits ? w.getSelectedUnits().map(Number) : [];
+  const selected = usable.filter((u) => selIds.includes(u.id));
+  const toastOk = (r, n) => showToast(`🚩 ${target.mine ? '이동' : '점령'} 파견 완료 — ${r.route.route === 'land' ? '육로' : r.route.route === 'naval' ? '해로' : '항로'} ${r.route.sec}초 후 도착${n > 1 ? ` (${n}명)` : ''}`, 'ok');
   let lastErr = '';
-  for (const u of own) {
+  if (selected.length) {
+    const byFrom = new Map();
+    for (const u of selected) { if (!byFrom.has(u.tcode)) byFrom.set(u.tcode, []); byFrom.get(u.tcode).push(u.id); }
+    let sent = 0;
+    for (const [fromCode, ids] of byFrom) {
+      const r = await apiPost('/api/ed/move', { kind: 'claim', from: fromCode, to: code, unitIds: ids });
+      if (r.ok) { sent++; toastOk(r, ids.length); } else lastErr = r.error || '실패';
+    }
+    if (sent) { await refreshState(); return; }
+    showToast('점령 파견 실패: ' + lastErr, 'err', 3000);
+    return;
+  }
+  // 선택된 인간이 없으면 기존처럼 갈 수 있는 첫 인간 1명만 시도한다
+  for (const u of usable) {
     const r = await apiPost('/api/ed/move', { kind: 'claim', from: u.tcode, to: code, unitIds: [u.id] });
     if (r.ok) {
-      showToast(`🚩 점령 파견 완료 — ${r.route.route === 'land' ? '육로' : r.route.route === 'naval' ? '해로' : '항로'} ${r.route.sec}초 후 도착`, 'ok');
+      toastOk(r, 1);
       await refreshState();
       return;
     }
@@ -1196,6 +1227,16 @@ function updateHud() {
   $('#chipDot').style.background = me.colorHex;
   $('#chipName').textContent = me.nickname;
   $('#chipBadge').hidden = !me.protected;
+  // v2.4.1 — 계정 저장(미등록) / 계정(등록 완료) 버튼
+  const acctBtn = $('#acctBtn');
+  if (acctBtn) {
+    acctBtn.hidden = false;
+    acctBtn.classList.toggle('saved', !!me.registered);
+    acctBtn.dataset.registered = me.registered ? '1' : '0';
+    acctBtn.setAttribute('aria-label', me.registered ? '내 계정 (저장 완료)' : '계정 저장');
+    const lbl = $('#acctBtnLabel');
+    if (lbl) lbl.textContent = me.registered ? '계정' : '계정 저장';
+  }
   // 자원 바
   const bar = $('#resBar');
   bar.hidden = false;
@@ -1225,7 +1266,7 @@ function syncStageUi() {
   zo.disabled = stage === 0 || busy;
   const terr = cardTarget ? territoryFor(cardTarget.lat, cardTarget.lng) : null;
   const where = terr ? terr.name : '';
-  if (!busy) $('#status').textContent = `v2.4 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
+  if (!busy) $('#status').textContent = `v2.4.1 · ${STEP_NAMES[stage]}${quality === 'low' ? ' · LITE' : ''}${where ? ' · ' + where : ''}`;
   const hints = [
     '드래그 회전 · 휠/핀치 확대 · 지역을 연속 두 번 터치하면 쑥 들어가 1차 확대',
     '한 손가락(좌클릭) 드론 이동 · 두 손가락(우클릭/Shift) 회전 · 핀치/휠 확대 · 연속 두 번 터치 → 2차',
@@ -1702,6 +1743,10 @@ function renderMilitaryTab() {
   const from = ui.milFrom && own.some((t) => t.code === ui.milFrom) ? ui.milFrom : own[0].code;
   const fromT = st.territories.find((t) => t.code === from);
   const units = fromT.units.filter((u) => u.mine);
+  // v2.4.1 — 체크박스 선택 상태는 ui.milSelected에 보관: 기본은 모두 미체크, 출발 구역이 바뀌면 초기화, 현재 구역의 내 유닛만 유지
+  if (!(ui.milSelected instanceof Set)) ui.milSelected = new Set();
+  if (ui.milSelFrom !== from) { ui.milSelected.clear(); ui.milSelFrom = from; }
+  { const valid = new Set(units.map((u) => u.id)); for (const id of [...ui.milSelected]) if (!valid.has(id)) ui.milSelected.delete(id); }
   const targets = st.territories.filter((t) => t.code !== from);
   const onlineSet = new Set(st.online || []);
   // v2.2.0 — 실제 국가명 대신 "참가 플레이어 기준"으로 대상을 묶는다: 온라인 플레이어 → 내 구역 → 인접 빈 구역 → 그 외
@@ -1729,13 +1774,14 @@ function renderMilitaryTab() {
       ${optGroup('그 외 구역', restT)}
     </select>
   </div>`;
-  html += `<div class="grp-title">파견할 유닛 (${units.length})</div>`;
+  html += `<div class="grp-title" data-testid="mil-unit-title">파견할 유닛 (${units.length}) · 선택 <span id="milSelCount" data-testid="mil-sel-count">${ui.milSelected.size}</span></div>`;
   if (!units.length) html += `<div class="empty">이 영토에는 파견할 유닛이 없습니다. 인간은 [생산]에서 훈련하거나 다른 영토에서 보낼 수 있습니다.</div>`;
   else {
     html += `<div class="chk-row" data-testid="mil-units">` + units.map((u) => {
       const ko = u.kind === 'stickman' ? `${u.name}${u.role !== 'idle' ? ' (' + (meta.roles.find((r) => r.key === u.role) || {}).ko + ')' : ''}` : (meta.equipment.find((e) => e.id === u.kind)?.ko || u.kind);
       const atk = u.kind === 'stickman' ? '' : ` 공${meta.equipment.find((e) => e.id === u.kind)?.attack}`;
-      return `<label class="chk"><input type="checkbox" data-act="mil-unit" value="${u.id}" checked />${ko}${atk}</label>`;
+      const on = ui.milSelected.has(u.id);
+      return `<label class="chk"><input type="checkbox" data-act="mil-unit" value="${u.id}" ${on ? 'checked' : ''} />${ko} <span class="item-sub">#${u.id}</span>${atk}</label>`;
     }).join('') + `</div>`;
   }
   html += `<div class="grp-title">${tt.name}</div><div class="terr-box" style="border-top:0;padding-top:0;margin-top:0">${terrBoxHtml(tt)}</div>`;
@@ -1979,9 +2025,16 @@ $('#sheetBody').addEventListener('change', async (e) => {
   } else if (act === 'build-terr') {
     ui.buildTerr = t.value; renderSheet();
   } else if (act === 'mil-from') {
-    ui.milFrom = t.value; renderSheet();
+    ui.milFrom = t.value; ui.milSelected = new Set(); ui.milSelFrom = t.value; renderSheet();
   } else if (act === 'mil-target') {
     ui.milTarget = t.value; renderSheet();
+  } else if (act === 'mil-unit') {
+    // v2.4.1 — 체크박스 변경을 ui.milSelected에 반영 (재렌더? 없이 선택 인원만 갱신)
+    const id = Number(t.value);
+    if (!(ui.milSelected instanceof Set)) ui.milSelected = new Set();
+    if (t.checked) ui.milSelected.add(id); else ui.milSelected.delete(id);
+    const c = document.getElementById('milSelCount');
+    if (c) c.textContent = String(ui.milSelected.size);
   }
 });
 $('#sheetBody').addEventListener('click', async (e) => {
@@ -2036,20 +2089,27 @@ $('#sheetBody').addEventListener('click', async (e) => {
     const targetSel = $('#sheetBody [data-act="mil-target"]');
     const to = targetSel ? targetSel.value : ui.milTarget;
     ui.milTarget = to;
-    const checked = [...document.querySelectorAll('#sheetBody [data-act="mil-unit"]:checked')].map((x) => Number(x.value));
-    const unitIds = checked.length ? checked : (gameState.territories.find((t) => t.code === from)?.units || []).filter((u) => u.mine).map((u) => u.id);
+    // v2.4.1 — 체크된 유닛만 파견한다. 아무것도 체크되지 않았으면 전체를 보내지 않고 안내만 한다
+    const unitIds = [...document.querySelectorAll('#sheetBody [data-act="mil-unit"]:checked')].map((x) => Number(x.value));
+    ui.milSelected = new Set(unitIds);
+    if (!unitIds.length) {
+      const msg = '파견할 유닛을 먼저 선택해 주세요.';
+      if (act === 'mil-route') { const el = $('#milRouteInfo'); if (el) el.textContent = '❌ ' + msg; }
+      else showToast(msg, 'err', 2400);
+      return;
+    }
     if (act === 'mil-route') {
       const r = await apiPost('/api/ed/route', { from, to, unitIds });
       const el = $('#milRouteInfo');
       if (el) el.textContent = r.ok ? `✅ ${r.route === 'land' ? '육로' : r.route === 'naval' ? '해로' : '항로'} · 거리 ${r.dist}km · 예상 ${r.sec}초` : `❌ ${r.error}`;
       return;
     }
-    if (!unitIds.length) { showToast('파견할 유닛이 없습니다.', 'err'); return; }
     const r = await apiPost('/api/ed/move', { kind, from, to, unitIds });
     if (!r.ok) showToast(r.error || '이동 실패', 'err', 3200);
     else {
       const ko = kind === 'claim' ? '점령' : kind === 'attack' ? '공격' : '이동';
-      showToast(`🚩 ${ko} 파견 완료 — ${r.route.route === 'land' ? '육로' : r.route.route === 'naval' ? '해로' : '항로'} ${r.route.sec}초 후 도착`, 'ok', 3000);
+      showToast(`🚩 ${ko} 파견 완료 — ${r.route.route === 'land' ? '육로' : r.route.route === 'naval' ? '해로' : '항로'} ${r.route.sec}초 후 도착 (${unitIds.length}명)`, 'ok', 3000);
+      ui.milSelected = new Set();
     }
     await refreshState();
     renderSheet();
@@ -2170,6 +2230,7 @@ async function boot() {
     if (!joined) $('#joinOverlay').hidden = false;
 
     setupJoinUi();
+    setupAccountUi();
     setupResFinder();
     syncStageUi();
     requestAnimationFrame(frame);
@@ -2189,16 +2250,50 @@ function onProgressDone() {
   setTimeout(() => { loader.style.display = 'none'; }, 600);
 }
 
+// ===========================================================================
+// v2.4.1 — 입장 화면 (새로 시작 / 로그인) · 계정 저장 모달
+// ===========================================================================
+let joinTab = 'new';
+function setJoinTab(tab, { keepErr = false } = {}) {
+  joinTab = tab === 'login' ? 'login' : 'new';
+  const isLogin = joinTab === 'login';
+  $('#joinTabNew').classList.toggle('active', !isLogin);
+  $('#joinTabLogin').classList.toggle('active', isLogin);
+  $('#joinTabNew').setAttribute('aria-selected', String(!isLogin));
+  $('#joinTabLogin').setAttribute('aria-selected', String(isLogin));
+  $('#joinNewPane').hidden = isLogin;
+  $('#joinLoginPane').hidden = !isLogin;
+  if (!keepErr) $('#joinErr').textContent = '';
+}
+function showJoinOverlay(tab = 'new') {
+  $('#joinOverlay').hidden = false;
+  setJoinTab(tab);
+  if (tab === 'login') setTimeout(() => { const n = $('#loginName'); if (n && !n.value) { try { n.focus(); } catch (_) {} } }, 60);
+}
+
 function setupJoinUi() {
   const btn = $('#joinBtn'), input = $('#joinName'), err = $('#joinErr');
   if (gameState && gameState.me) input.value = gameState.me.nickname || '';
+  $('#joinTabNew').addEventListener('click', () => setJoinTab('new'));
+  $('#joinTabLogin').addEventListener('click', () => setJoinTab('login'));
+
   const doJoin = async () => {
     const nickname = (input.value || '').trim();
     if (nickname.length < 1) { err.textContent = '닉네임을 입력하세요.'; return; }
     btn.disabled = true; err.textContent = '';
     try {
       const r = await apiPost('/api/ed/join', { nickname, token: token || undefined });
-      if (!r.ok) { err.textContent = r.error || '입장 실패'; btn.disabled = false; return; }
+      if (!r.ok) {
+        if (r.needLogin) {
+          // v2.4.1 — 이미 비밀번호가 등록된 닉네임: 로그인 탭으로 자동 전환 + 닉네임 미리 채움
+          $('#loginName').value = nickname;
+          $('#loginPw').value = '';
+          setJoinTab('login');
+          err.textContent = r.error || '이미 비밀번호가 등록된 닉네임입니다. 로그인 탭을 이용해 주세요.';
+          setTimeout(() => { try { $('#loginPw').focus(); } catch (_) {} }, 60);
+        } else err.textContent = r.error || '입장 실패';
+        btn.disabled = false; return;
+      }
       token = r.token;
       localStorage.setItem('ed_token', token);
       $('#joinOverlay').hidden = true;
@@ -2210,6 +2305,113 @@ function setupJoinUi() {
   };
   btn.addEventListener('click', doJoin);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoin(); });
+
+  // v2.4.1 — 로그인 탭: 닉네임 + 비밀번호로 다른 기기에서 하던 게임 이어하기
+  const loginBtn = $('#loginBtn'), loginName = $('#loginName'), loginPw = $('#loginPw');
+  const doLogin = async () => {
+    const nickname = (loginName.value || '').trim();
+    const password = loginPw.value || '';
+    if (nickname.length < 1) { err.textContent = '닉네임을 입력하세요.'; return; }
+    if (password.length < 1) { err.textContent = '비밀번호를 입력하세요.'; return; }
+    loginBtn.disabled = true; err.textContent = '';
+    try {
+      const r = await apiPost('/api/ed/login', { nickname, password });
+      if (!r.ok) { err.textContent = r.error || '로그인 실패'; loginBtn.disabled = false; return; }
+      token = r.token;
+      localStorage.setItem('ed_token', token);
+      loginPw.value = '';
+      $('#joinOverlay').hidden = true;
+      connectWs();
+      await refreshState();
+      showToast(`🎉 ${r.nickname || nickname}님, 하던 게임을 이어서 시작합니다.`, 'ok', 2800);
+    } catch (e) { err.textContent = '로그인 중 오류가 발생했습니다.'; }
+    loginBtn.disabled = false;
+  };
+  loginBtn.addEventListener('click', doLogin);
+  loginPw.addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+  loginName.addEventListener('keydown', (e) => { if (e.key === 'Enter') loginPw.focus(); });
+}
+
+// v2.4.1 — 계정 저장 / 내 계정 모달 (지금 판 계정 그대로 비밀번호 등록 · 로그아웃)
+let acctSaving = false;
+function acctRender() {
+  const me = gameState && gameState.me;
+  if (!me) return;
+  const reg = !!me.registered;
+  $('#acctRegisterPane').hidden = reg;
+  $('#acctDonePane').hidden = !reg;
+  $('#acctConfirm').hidden = true;
+  $('#acctLogoutBtn').hidden = false;
+  $('#acctKicker').textContent = reg ? '내 계정' : '계정 저장';
+  $('#acctTitle').textContent = reg ? '계정 저장 완료' : '지금 판 계정에 저장';
+  $('#acctDoneName').textContent = me.nickname || '—';
+  if (!reg) {
+    $('#acctName').value = me.nickname || '';
+    $('#acctPw').value = ''; $('#acctPw2').value = '';
+    $('#acctErr').textContent = '';
+  }
+  $('#acctDoneErr').textContent = '';
+}
+function openAcctModal() {
+  if (!gameState || !gameState.me) return;
+  acctRender();
+  $('#acctOverlay').hidden = false;
+}
+function closeAcctModal() { const el = $('#acctOverlay'); if (el) el.hidden = true; }
+
+async function acctSave() {
+  const me = gameState && gameState.me;
+  if (!me || acctSaving) return;
+  const err = $('#acctErr');
+  const nickname = ($('#acctName').value || '').trim();
+  const pw = $('#acctPw').value || '', pw2 = $('#acctPw2').value || '';
+  if (nickname.length < 1 || nickname.length > 16) { err.textContent = '닉네임은 1~16자로 입력해 주세요.'; return; }
+  if (pw.length < 4 || pw.length > 64) { err.textContent = '비밀번호는 4~64자로 입력해 주세요.'; return; }
+  if (pw !== pw2) { err.textContent = '비밀번호가 서로 맞지 않습니다.'; return; }
+  const btn = $('#acctSaveBtn');
+  acctSaving = true; btn.disabled = true; err.textContent = '';
+  try {
+    const r = await apiPost('/api/ed/register', { nickname, password: pw });
+    if (!r.ok) { err.textContent = r.error || '저장 실패'; return; }
+    await refreshState();
+    $('#acctPw').value = ''; $('#acctPw2').value = '';
+    acctRender();
+    showToast('계정 저장 완료 — 이제 다른 기기에서도 로그인할 수 있어요.', 'ok', 3000);
+  } catch (e) { err.textContent = '저장 중 오류가 발생했습니다.'; }
+  finally { acctSaving = false; btn.disabled = false; }
+}
+
+function acctLogout() {
+  const nick = gameState && gameState.me ? gameState.me.nickname : '';
+  localStorage.removeItem('ed_token');
+  token = '';
+  joined = false;
+  if (ws) { try { ws.onclose = null; ws.close(); } catch (_) {} ws = null; }
+  wsOpen = false;
+  gameState = null;
+  closeAcctModal();
+  const ab = $('#acctBtn'); if (ab) ab.hidden = true;
+  $('#playerChip').hidden = true;
+  $('#resBar').hidden = true;
+  $('#infoCard').hidden = true;
+  try { closeSheetSoft(); } catch (_) {}
+  showJoinOverlay('login');
+  $('#loginName').value = nick || '';
+  $('#loginPw').value = '';
+}
+
+function setupAccountUi() {
+  const ab = $('#acctBtn');
+  if (!ab) return;
+  ab.addEventListener('click', openAcctModal);
+  $('#acctClose').addEventListener('click', closeAcctModal);
+  $('#acctOverlay').addEventListener('click', (e) => { if (e.target === $('#acctOverlay')) closeAcctModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#acctOverlay').hidden) closeAcctModal(); });
+  $('#acctSaveBtn').addEventListener('click', acctSave);
+  $('#acctPw2').addEventListener('keydown', (e) => { if (e.key === 'Enter') acctSave(); });
+  $('#acctLogoutBtn').addEventListener('click', () => { $('#acctLogoutBtn').hidden = true; $('#acctConfirm').hidden = false; });
+  $('#acctLogoutCancel').addEventListener('click', () => { $('#acctConfirm').hidden = true; $('#acctLogoutBtn').hidden = false; });
+  $('#acctLogoutYes').addEventListener('click', acctLogout);
 }
 
 window.addEventListener('resize', () => {
@@ -2296,7 +2498,7 @@ function computeMovingUnits() {
 // ===========================================================================
 function makeTestApi() {
   return {
-    version: '2.4.0',
+    version: '2.4.1',
     // v2.3.0 — E2E/자동화용 경량 상태(전체 상태 직렬화 없이 리센터링·오버레이만 확인)
     brief: () => ({
       stage, busy, world: activeKind, ctxLost: window.__ctxLost || 0, ctxRecovered: window.__ctxRecovered || 0,
@@ -2328,6 +2530,11 @@ function makeTestApi() {
     clearInput: () => { const w = controlWorld(); if (w && w.clearInput) w.clearInput(); },
     clearSelection,
     refresh: refreshState,
+    // v2.4.1 — 계정 저장/로그인 화면 자동화용
+    joinTab: () => joinTab,
+    setJoinTab: (t) => setJoinTab(t),
+    openAccount: () => openAcctModal(),
+    closeAccount: () => closeAcctModal(),
     setResourceFilter: (k) => setResourceFilter(k),
     openResourceFinder: (v = true) => { resFinderOpen = !!v; renderResFinder(); },
     focusResourceZone: (code) => focusResourceZone(code),
@@ -2348,11 +2555,12 @@ function makeTestApi() {
     getState() {
       const g = globe ? globe.getState() : {};
       const st = {
-        version: '2.4.0', stage, world: activeKind, busy, joined, quality,
+        version: '2.4.1', stage, world: activeKind, busy, joined, quality,
         lastTransition, frames: window.__clayFrames || 0, diveCount: window.__diveCount || 0, ctxLost: window.__ctxLost || 0, ctxRestored: window.__ctxRestored || 0,
         anchor: activeKind === 'region' ? regionAnchor : activeKind === 'mini' ? miniAnchor : lastPoint,
         me: gameState ? {
           pid: gameState.me.pid, nickname: gameState.me.nickname, colorHex: gameState.me.colorHex, protected: gameState.me.protected,
+          registered: !!gameState.me.registered,
           res: gameState.me.res, cap: gameState.me.cap, inventory: gameState.me.inventory, research: gameState.me.research,
           research_queue: gameState.me.research_queue, unitCap: gameState.me.unitCap, stats: gameState.me.stats
         } : null,

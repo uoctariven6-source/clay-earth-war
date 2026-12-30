@@ -1,6 +1,6 @@
-// EARTH DOMINION v2.3.0 — 단위/API/WebSocket 테스트 (격리 스키마 사용, 프로덕션 데이터 미변경)
+// EARTH DOMINION v2.4.1 — 단위/API/WebSocket 테스트 (격리 스키마 사용, 프로덕션 데이터 미변경)
 // 실행: node test/unit.mjs  (CLAY_NEON_DATABASE_URL 필요)
-// v2.3.0 검증: 동적 리센터링(전 지구 연속 이동)·다구역 오버레이 기하(경계 클리핑/영향력 외곽선)·
+// v2.4.1 계정 저장(게스트→비밀번호 등록)·로그인·중복/오류·미점령 구역 노드 노출 + 그 이전 v2.3~v2.4 기능 회귀
 //               동일 넓이 구역 200개(면적 균일·국가명 없음) · 본진/일반 구역 자원 노드 차등 ·
 //              인간 명칭 · 인접 구역 육로 점령 · 내 구역 이동(transfer) · 건물 위치 지정/이동/충돌 ·
 //              파견 부대 실시간 이동 좌표 · 왕복 채집 · 느린 건설 · 제작 대기열 · WebSocket
@@ -228,13 +228,13 @@ const j = async (p, opt) => { const res = await fetch(BASE + p, opt); let body =
 const post = (p, data) => j(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data || {}) });
 const stateOf = async (token) => (await j('/api/ed/state?token=' + token)).body;
 
-await t('GET /api/health -> v2.3.0, db.connected', async () => {
+await t('GET /api/health -> v2.4.1, db.connected', async () => {
   const { status, body } = await j('/api/health');
-  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.4.0'); assert.equal(body.db.connected, true);
+  assert.equal(status, 200); assert.equal(body.ok, true); assert.equal(body.version, '2.4.1'); assert.equal(body.db.connected, true);
 });
 await t('GET /api/ed/meta: 장비 28 · 건물 19 · 연구 12 · 자원 9 · 동일 넓이 구역 정보(200개, 균일 면적)', async () => {
   const { body } = await j('/api/ed/meta');
-  assert.equal(body.version, '2.4.0');
+  assert.equal(body.version, '2.4.1');
   assert.equal(body.equipment.length, 28); assert.equal(body.buildings.length, 19); assert.equal(body.research.length, 12); assert.equal(body.resources.length, 9);
   assert.ok(body.nodeYield && body.nodeYield.wood === 8);
   assert.equal(body.zoneInfo.equalArea, true); assert.equal(body.zoneInfo.count, 200); assert.ok(body.zoneInfo.ratio <= 1.03);
@@ -581,6 +581,88 @@ await t('정적 자산 제공 (동일 넓이 구역 데이터 포함, 실제 국
   assert.ok(html.includes('인간') && !html.includes('졸라맨'));
   const appjs = await (await fetch(BASE + '/js/app.js')).text();
   assert.ok(appjs.includes('/data/equal_zones.json') && !appjs.includes('/data/world_regions.json'));
+});
+
+// ---------------- 3.5) v2.4.1 미점령 구역 노드 · 닉네임·비밀번호 계정 ----------------
+console.log('[3.5/4] v2.4.1 계정 저장(지금 판 게스트에 비밀번호 등록)·로그인·미점령 구역 노드');
+let C = null, C0 = null;
+await t('v2.4.1 미점령 구역에도 자원 노드가 내려온다 · 미점령 노드 채집은 "내 영토에서만 채집할 수 있습니다"', async () => {
+  const st = await stateOf(A.token);
+  const unowned = st.territories.filter((t) => !t.owner);
+  assert.ok(unowned.length > 100, 'unowned ' + unowned.length);
+  for (const t of unowned.slice(0, 20)) {
+    assert.ok(Array.isArray(t.nodes) && t.nodes.length === 8, `${t.code} nodes=${t.nodes && t.nodes.length}`);
+    assert.ok(t.nodes.every((n) => n.id.startsWith(t.code + '-r') && n.res && n.x != null && n.z != null));
+  }
+  const coalZone = unowned.find((t) => t.resources.includes('coal'));
+  assert.ok(coalZone, 'unowned coal zone');
+  assert.ok(coalZone.nodes.some((n) => n.res === 'coal'), 'coal node present');
+  const myUnit = st.myUnits.find((u) => u.kind === 'stickman' && u.tcode && u.tcode !== '__moving__');
+  assert.ok(myUnit, 'my unit');
+  const nodeId = coalZone.nodes.find((n) => n.res === 'coal').id;
+  const g = (await post('/api/ed/gather', { token: A.token, unitId: myUnit.id, nodeId })).body;
+  assert.equal(g.ok, false);
+  assert.equal(g.error, '내 영토에서만 채집할 수 있습니다');
+});
+await t('v2.4.1 지금 플레이 중인 게스트 계정에 비밀번호 등록 → pid·token·영토·자원·유닛 그대로 유지', async () => {
+  C = (await post('/api/ed/join', { nickname: '저장왕' })).body;
+  assert.equal(C.ok, true, C.error);
+  let st = await stateOf(C.token);
+  assert.equal(st.me.registered, false);
+  C0 = { token: C.token, pid: C.pid, res: st.me.res, terrs: st.territories.filter((t) => t.mine).map((t) => t.code).sort(), unitIds: st.myUnits.map((u) => u.id).sort() };
+  const reg = (await post('/api/ed/register', { token: C.token, nickname: '저장왕', password: '1234' })).body;
+  assert.equal(reg.ok, true, reg.error);
+  assert.equal(reg.token, C0.token); assert.equal(reg.pid, C0.pid); assert.equal(reg.nickname, '저장왕'); assert.equal(reg.registered, true);
+  st = await stateOf(C.token);
+  assert.equal(st.me.pid, C0.pid); assert.equal(st.me.nickname, '저장왕'); assert.equal(st.me.registered, true);
+  assert.deepEqual(st.me.res, C0.res);
+  assert.deepEqual(st.territories.filter((t) => t.mine).map((t) => t.code).sort(), C0.terrs);
+  assert.deepEqual(st.myUnits.map((u) => u.id).sort(), C0.unitIds);
+});
+await t('v2.4.1 새 세션(토큰 없음)에서 닉네임·비밀번호 로그인 → 같은 token/pid/데이터로 복원 · 대소문자공백 정규화', async () => {
+  const lg = (await post('/api/ed/login', { nickname: '  저장왕 ', password: '1234' })).body;
+  assert.equal(lg.ok, true, lg.error);
+  assert.equal(lg.token, C0.token); assert.equal(lg.pid, C0.pid); assert.equal(lg.nickname, '저장왕'); assert.equal(lg.registered, true);
+  const st = await stateOf(lg.token);
+  assert.equal(st.me.pid, C0.pid); assert.equal(st.me.registered, true);
+  assert.deepEqual(st.me.res, C0.res);
+  assert.deepEqual(st.territories.filter((t) => t.mine).map((t) => t.code).sort(), C0.terrs);
+  const D = (await post('/api/ed/join', { nickname: 'SeungHun' })).body;
+  assert.equal(D.ok, true, D.error);
+  const regD = (await post('/api/ed/register', { token: D.token, nickname: 'SeungHun', password: 'abcd12' })).body;
+  assert.equal(regD.ok, true, regD.error);
+  const lgD = (await post('/api/ed/login', { nickname: ' seunghun ', password: 'abcd12' })).body;
+  assert.equal(lgD.ok, true, lgD.error); assert.equal(lgD.token, D.token);
+});
+await t('v2.4.1 잘못된 비밀번호 · 없는 계정 · 중복 닉네임 · 게스트 join은 needLogin · 유효성 검사', async () => {
+  const bad1 = (await post('/api/ed/login', { nickname: '저장왕', password: 'wrong' })).body;
+  assert.equal(bad1.ok, false); assert.equal(bad1.error, '닉네임 또는 비밀번호가 맞지 않습니다.');
+  const bad2 = (await post('/api/ed/login', { nickname: '없는사람', password: '1234' })).body;
+  assert.equal(bad2.ok, false); assert.equal(bad2.error, '닉네임 또는 비밀번호가 맞지 않습니다.');
+  const E = (await post('/api/ed/join', { nickname: '중복테스터' })).body;
+  assert.equal(E.ok, true, E.error);
+  const dup = (await post('/api/ed/register', { token: E.token, nickname: ' 저장왕 ', password: '9999' })).body;
+  assert.equal(dup.ok, false); assert.equal(dup.error, '이미 등록된 닉네임입니다.');
+  const beforeCnt = (await stateOf(A.token)).players.length;
+  const jr = (await post('/api/ed/join', { nickname: '저장왕' })).body;
+  assert.equal(jr.ok, false); assert.equal(jr.needLogin, true);
+  assert.equal(jr.error, '이미 비밀번호가 등록된 닉네임입니다. 로그인 탭을 이용해 주세요.');
+  assert.equal((await stateOf(A.token)).players.length, beforeCnt);
+  const shortPw = (await post('/api/ed/register', { token: E.token, nickname: '중복테스터', password: '123' })).body;
+  assert.equal(shortPw.ok, false); assert.match(shortPw.error, /비밀번호/);
+  const noNick = (await post('/api/ed/register', { token: E.token, nickname: '   ', password: '1234' })).body;
+  assert.equal(noNick.ok, false); assert.match(noNick.error, /닉네임/);
+  const noTok = (await post('/api/ed/register', { nickname: '토큰없음', password: '1234' })).body;
+  assert.equal(noTok.ok, false); assert.equal(noTok.error, '인증 실패');
+});
+await t('v2.4.1 등록 후에도 기존 토큰 재접속 유지(비밀번호 유지) · 비등록 게스트 흐름 그대로', async () => {
+  const rj = (await post('/api/ed/join', { nickname: '저장왕', token: C.token })).body;
+  assert.equal(rj.ok, true, rj.error); assert.equal(rj.rejoined, true); assert.equal(rj.pid, C.pid); assert.equal(rj.registered, true);
+  assert.equal((await stateOf(C.token)).me.registered, true);
+  const lg = (await post('/api/ed/login', { nickname: '저장왕', password: '1234' })).body;
+  assert.equal(lg.ok, true, lg.error); assert.equal(lg.token, C.token);
+  const stB = await stateOf(B.token);
+  assert.equal(stB.me.registered, false); assert.equal(stB.me.pid, B.pid);
 });
 
 // ---------------- 4) 정리 ----------------
